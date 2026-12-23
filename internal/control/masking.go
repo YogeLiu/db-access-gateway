@@ -15,20 +15,12 @@ type MaskRule struct {
 }
 
 func (s *Store) MaskRules(ctx context.Context, resourceID string) ([]MaskRule, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT resource_id, table_name, column_name, mode, keep_prefix, keep_suffix FROM masking_rules WHERE resource_id=? ORDER BY table_name,column_name", resourceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]MaskRule, 0)
-	for rows.Next() {
+	return queryAll(ctx, s.db, func(row scanner) (MaskRule, error) {
 		var r MaskRule
-		if err := rows.Scan(&r.ResourceID, &r.TableName, &r.ColumnName, &r.Mode, &r.KeepPrefix, &r.KeepSuffix); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		err := row.Scan(&r.ResourceID, &r.TableName, &r.ColumnName, &r.Mode, &r.KeepPrefix, &r.KeepSuffix)
+		return r, err
+	}, `SELECT resource_id, table_name, column_name, mode, keep_prefix, keep_suffix
+		FROM masking_rules WHERE resource_id=? ORDER BY table_name, column_name`, resourceID)
 }
 
 // Updating the resource version invalidates in-flight reads using old policy.
@@ -46,15 +38,8 @@ func (s *Store) SaveMaskRule(ctx context.Context, rule MaskRule) error {
 	if count != 1 {
 		return sql.ErrNoRows
 	}
-	prefix, suffix := 1, 1
-	if rule.KeepPrefix != nil {
-		prefix = *rule.KeepPrefix
-	}
-	if rule.KeepSuffix != nil {
-		suffix = *rule.KeepSuffix
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO masking_rules(resource_id,table_name,column_name,mode,keep_prefix,keep_suffix) VALUES (?,?,?,?,?,?)
- ON DUPLICATE KEY UPDATE mode=VALUES(mode),keep_prefix=VALUES(keep_prefix),keep_suffix=VALUES(keep_suffix)`, rule.ResourceID, rule.TableName, rule.ColumnName, rule.Mode, prefix, suffix)
+	_, err = tx.ExecContext(ctx, `INSERT INTO masking_rules(resource_id,table_name,column_name,mode,keep_prefix,keep_suffix) VALUES (?,?,?,?,COALESCE(?,1),COALESCE(?,1))
+ ON DUPLICATE KEY UPDATE mode=VALUES(mode),keep_prefix=VALUES(keep_prefix),keep_suffix=VALUES(keep_suffix)`, rule.ResourceID, rule.TableName, rule.ColumnName, rule.Mode, rule.KeepPrefix, rule.KeepSuffix)
 	if err != nil {
 		return err
 	}

@@ -33,8 +33,8 @@ Clients submit only a logical `resource_key`. They cannot submit a host, DSN, us
 - Row, result-size, statement-timeout, and write-affected-row limits;
 - Re-checks principal status, grants, and resource versions before returning results or committing writes;
 - Audit records contain SQL text and a SHA-256 fingerprint, but not parameter values, results, or database passwords;
-- Per-resource, per-table, and per-column plain/partial/full masking rules;
-- Connection health checks, broken-connection removal, concurrent connection coalescing, and request cancellation propagation.
+- Per-resource, per-table, and per-column plain, partial, name, message-content, and full masking rules, with sensitive columns flagged in audits;
+- Connection health checks, broken-connection removal, and concurrent connection coalescing; SQL still running on the target is killed when the client disconnects.
 
 ## Architecture
 
@@ -199,12 +199,27 @@ Example arguments:
 ```json
 {
   "resource_key": "orders",
-  "sql": "SELECT id, customer, amount FROM orders WHERE id = ?",
+  "sql": "SELECT id, customer, amount FROM orders WHERE id = ? LIMIT 1",
   "params": [{"type": "int", "value": "1"}],
   "max_rows": 50,
   "reason": "investigate order 1"
 }
 ```
+
+## Query limits
+
+`SELECT` must have both `WHERE` and `LIMIT`, and `LIMIT` cannot exceed the stricter of the resource and grant row limits. `IN` lists are capped too. `SHOW INDEX` and `EXPLAIN SELECT` are allowed.
+
+When a client disconnects or times out, the gateway sends `KILL CONNECTION` to the target with the same account and confirms that the statement stopped. See [query cancellation](docs/query-cancellation.md). Targets must run MySQL 5.7.8 or later, and the address must route stably to one instance.
+
+## Upgrading
+
+Back up the control database, then start the new version; migrations run automatically. Behaviour changes:
+
+- `SELECT` without `WHERE` or `LIMIT` is rejected;
+- `GET /api/v1/admin/audits` uses cursor pagination and no longer returns `total`; see [audit pagination](docs/audit-pagination.md);
+- `/mcp` accepts only `POST`; `GET` and `DELETE` return 405;
+- after enabling `name` or `content` masking rules, do not roll back: older versions do not recognise these modes.
 
 ## Configuration reference
 
@@ -215,6 +230,7 @@ Example arguments:
 | `TOKEN_PEPPER` | yes | At least 32 characters; used for token/session and target-password encryption; do not rotate casually |
 | `DB_SECRET_<REFERENCE>` | legacy resources | Target password for legacy `.env.gateway-secrets.prod` references; new resources use the administration console |
 | `HTTP_ADDR` | no | Defaults to `:8080` |
+| `TARGET_TIME_ZONE` | no | Target session time zone such as `+08:00`; unset keeps the server default |
 | `WEB_DIR` | no | Defaults to `web/dist`; `/app/web` in the container |
 
 Do not rotate `TOKEN_PEPPER` casually. The current implementation uses it to derive token/session digests, decrypt stored token configuration, and decrypt target database passwords; replacing it invalidates existing credentials and database connections.
@@ -229,7 +245,7 @@ Known boundaries:
 - environment-based secret resolution is not a full Secret Manager integration;
 - the control-database audit table is not an immutable ledger;
 - no general-purpose column-level DLP or row-level security policy;
-- single-instance deployment is the simplest mode; multiple replicas require migration locking, MCP session strategy, and connection-pool budgeting.
+- single-instance deployment is the simplest mode; multiple replicas require migration locking and connection-pool budgeting.
 
 The first release is therefore best kept on a private network or VPN with restricted administration access.
 
@@ -255,6 +271,12 @@ Full check:
 
 ```bash
 make check
+```
+
+Integration tests need a disposable MySQL and an account that can create and drop databases; they are skipped unless `TEST_MYSQL_DSN` is set:
+
+```bash
+TEST_MYSQL_DSN='root:password@tcp(127.0.0.1:3306)/mysql' go test ./...
 ```
 
 See [docs/verification.md](docs/verification.md) for the verification record.

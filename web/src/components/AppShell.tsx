@@ -29,6 +29,7 @@ const adminSections: NavSection[] = [
     ],
   },
   { label: '可观测性', items: [{ id: 'audits', label: '审计记录', icon: '≋' }] },
+  { label: '账户', items: [{ id: 'security', label: '安全设置', icon: '⚿' }] },
 ]
 
 const userSections: NavSection[] = [

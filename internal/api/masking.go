@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
 	"github.com/yogel/db-access-gateway/internal/control"
 	"github.com/yogel/db-access-gateway/internal/masking"
-	"net/http"
-	"time"
 )
 
 func (h *AdminHandler) listMasking(w http.ResponseWriter, r *http.Request) {
@@ -74,8 +78,8 @@ func (h *AdminHandler) saveMasking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ResourceID = r.PathValue("id")
-	if rule.Mode != "plain" && rule.Mode != "partial" && rule.Mode != "full" {
-		writeError(w, 400, "invalid_mode", "mode must be plain, partial or full")
+	if !slices.Contains([]string{"plain", "partial", "name", "content", "full"}, rule.Mode) {
+		writeError(w, 400, "invalid_mode", "mode must be plain, partial, name, content or full")
 		return
 	}
 	for _, n := range []*int{rule.KeepPrefix, rule.KeepSuffix} {
@@ -89,14 +93,9 @@ func (h *AdminHandler) saveMasking(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "schema_unavailable", "cannot validate database fields")
 		return
 	}
-	found := false
-	for _, f := range fields {
-		if f.Table == rule.TableName && f.Column == rule.ColumnName && f.TableType == "BASE TABLE" {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !slices.ContainsFunc(fields, func(f masking.Field) bool {
+		return f.Table == rule.TableName && f.Column == rule.ColumnName && f.TableType == "BASE TABLE"
+	}) {
 		writeError(w, 400, "invalid_field", "choose an existing base-table column")
 		return
 	}
@@ -107,4 +106,41 @@ func (h *AdminHandler) saveMasking(w http.ResponseWriter, r *http.Request) {
 	h.registry.Invalidate(rule.ResourceID)
 	h.adminAudit(r.Context(), "update_masking", "resource", rule.ResourceID)
 	writeJSON(w, 200, rule)
+}
+
+// previewMasking only processes the supplied sample; it never reads target data
+// or persists the sample, rule, resource version, or audit entry.
+func (h *AdminHandler) previewMasking(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	var body struct {
+		Mode   string `json:"mode"`
+		Sample string `json:"sample"`
+	}
+	// JSON escaping can expand a 256 KiB sample up to sixfold.
+	if !decodeJSONLimit(w, r, &body, 2<<20) {
+		return
+	}
+	if body.Mode != "content" {
+		writeError(w, http.StatusBadRequest, "invalid_mode", "preview mode must be content")
+		return
+	}
+	if len(body.Sample) > masking.MaxContentBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "sample_too_large", "sample must not exceed 256 KiB")
+		return
+	}
+	if _, err := h.store.GetResource(ctx, r.PathValue("id")); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		} else {
+			respond(w, nil, err)
+		}
+		return
+	}
+	result, err := masking.ApplyContent(ctx, body.Sample)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "preview_timeout", "preview was cancelled or timed out; try a smaller sample")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

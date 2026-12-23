@@ -1,0 +1,47 @@
+{
+  "header": {
+    "requestType": "H0001",
+    "sendTime": "2026-08-19 16:20:47",
+    "transNo": 1
+  },
+  "request": {
+    "applyInfo": {
+      "holder": {
+        "birthday": "1949-12-31",
+        "cardNo": "1101****0020",
+        "cardType": "120001",
+        "email": "test@example.com",
+        "mobile": "138****5678",
+        "name": "张*明",
+        "sex": "F"
+      },
+      "insured": [
+        {
+          "birthday": "1949-12-31",
+          "cardNo": "1101****0020",
+          "cardType": "120001",
+          "email": "",
+          "name": "李*红",
+          "relationship": "601005",
+          "seq": "1",
+          "sex": "F",
+          "socialFlag": "1"
+        }
+      ],
+      "renveal": {
+        "origPolicyNo": "TEST-POLICY",
+        "renevalFlag": "0001",
+        "renewNum": "1",
+        "renewWay": "02"
+      }
+    },
+    "order": {
+      "actualPremium": 2000,
+      "allPeriod": "12",
+      "orderId": 1,
+      "productName": "合成产品",
+      "productCode": "TEST",
+      "totalAmount": 30000000
+    }
+  }
+}

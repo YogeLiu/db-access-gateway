@@ -30,24 +30,30 @@ func NewAdminHandler(store *control.Store, registry *target.Registry, adminToken
 }
 
 func (h *AdminHandler) Register(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/admin/resources/{id}/tables", h.protect(http.HandlerFunc(h.listMaskingTables)))
-	mux.Handle("GET /api/v1/admin/resources/{id}/masking", h.protect(http.HandlerFunc(h.listMasking)))
-	mux.Handle("PUT /api/v1/admin/resources/{id}/masking", h.protect(http.HandlerFunc(h.saveMasking)))
-	mux.Handle("GET /api/v1/admin/resources/{id}/fields", h.protect(http.HandlerFunc(h.listMaskingFields)))
-	mux.Handle("GET /api/v1/admin/users", h.protect(http.HandlerFunc(h.listUsers)))
-	mux.Handle("POST /api/v1/admin/users", h.protect(http.HandlerFunc(h.createUser)))
-	mux.Handle("PATCH /api/v1/admin/users/{id}", h.protect(http.HandlerFunc(h.updateUser)))
-	mux.Handle("GET /api/v1/admin/resources", h.protect(http.HandlerFunc(h.listResources)))
-	mux.Handle("POST /api/v1/admin/resources", h.protect(http.HandlerFunc(h.createResource)))
-	mux.Handle("POST /api/v1/admin/resources/batch", h.protect(http.HandlerFunc(h.createResourceBatch)))
-	mux.Handle("PATCH /api/v1/admin/resources/{id}", h.protect(http.HandlerFunc(h.updateResource)))
-	mux.Handle("POST /api/v1/admin/resources/{id}/test", h.protect(http.HandlerFunc(h.testResource)))
-	mux.Handle("GET /api/v1/admin/grants", h.protect(http.HandlerFunc(h.listGrants)))
-	mux.Handle("POST /api/v1/admin/grants", h.protect(http.HandlerFunc(h.upsertGrant)))
-	mux.Handle("PATCH /api/v1/admin/grants/{id}", h.protect(http.HandlerFunc(h.updateGrant)))
-	mux.Handle("DELETE /api/v1/admin/grants/{id}", h.protect(http.HandlerFunc(h.revokeGrant)))
-	mux.Handle("POST /api/v1/admin/authorize", h.protect(http.HandlerFunc(h.testAuthorization)))
-	mux.Handle("GET /api/v1/admin/audits", h.protect(http.HandlerFunc(h.listAudits)))
+	for pattern, handler := range map[string]http.HandlerFunc{
+		"GET /audits":                          h.listAudits,
+		"POST /authorize":                      h.testAuthorization,
+		"GET /grants":                          h.listGrants,
+		"POST /grants":                         h.upsertGrant,
+		"PATCH /grants/{id}":                   h.updateGrant,
+		"DELETE /grants/{id}":                  h.revokeGrant,
+		"GET /resources":                       h.listResources,
+		"POST /resources":                      h.createResource,
+		"POST /resources/batch":                h.createResourceBatch,
+		"PATCH /resources/{id}":                h.updateResource,
+		"GET /resources/{id}/fields":           h.listMaskingFields,
+		"GET /resources/{id}/masking":          h.listMasking,
+		"PUT /resources/{id}/masking":          h.saveMasking,
+		"POST /resources/{id}/masking/preview": h.previewMasking,
+		"GET /resources/{id}/tables":           h.listMaskingTables,
+		"POST /resources/{id}/test":            h.testResource,
+		"GET /users":                           h.listUsers,
+		"POST /users":                          h.createUser,
+		"PATCH /users/{id}":                    h.updateUser,
+	} {
+		method, path, _ := strings.Cut(pattern, " ")
+		mux.Handle(method+" /api/v1/admin"+path, h.protect(handler))
+	}
 }
 
 func (h *AdminHandler) protect(next http.Handler) http.Handler {
@@ -103,11 +109,45 @@ func (h *AdminHandler) createUser(w http.ResponseWriter, r *http.Request) {
 	h.adminAudit(r.Context(), "create_user", "principal", item.ID)
 	writeJSON(w, 201, item)
 }
-func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Status   string `json:"status"`
-		Password string `json:"password"`
+
+type userUpdateRequest struct {
+	Username    *string `json:"username"`
+	DisplayName *string `json:"display_name"`
+	Status      string  `json:"status"`
+	Password    string  `json:"password"`
+}
+
+func validateUserUpdate(body userUpdateRequest, principal control.Principal) (control.PrincipalUpdate, error) {
+	update := control.PrincipalUpdate{}
+	if body.Username != nil {
+		username := strings.TrimSpace(*body.Username)
+		if username == "" || len(username) > 80 {
+			return update, errors.New("登录账号不能为空且不超过 80 个字节")
+		}
+		// Startup bootstraps the administrator by its fixed login name.
+		if principal.Role == "admin" && username != principal.Username {
+			return update, errors.New("管理员登录账号不可修改")
+		}
+		update.Username = &username
 	}
+	if body.DisplayName != nil {
+		displayName := strings.TrimSpace(*body.DisplayName)
+		if len([]rune(displayName)) > 120 {
+			return update, errors.New("显示名称不能超过 120 个字符")
+		}
+		update.DisplayName = &displayName
+	}
+	if body.Status != "" {
+		if body.Status != "active" && body.Status != "disabled" {
+			return update, errors.New("status must be active or disabled")
+		}
+		update.Status = &body.Status
+	}
+	return update, nil
+}
+
+func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
+	var body userUpdateRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -116,15 +156,15 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "user not found")
 		return
 	}
-	status := principal.Status
-	if body.Status != "" {
-		if body.Status != "active" && body.Status != "disabled" {
-			writeError(w, 400, "invalid_status", "status must be active or disabled")
-			return
+	update, err := validateUserUpdate(body, principal)
+	if err != nil {
+		code := "invalid_user"
+		if body.Status != "" && body.Status != "active" && body.Status != "disabled" {
+			code = "invalid_status"
 		}
-		status = body.Status
+		writeError(w, 400, code, err.Error())
+		return
 	}
-	var passwordHash *string
 	if body.Password != "" {
 		if !auth.ValidatePassword(body.Password) {
 			writeError(w, 400, "invalid_password", "password must be at least 8 characters and no more than 72 bytes")
@@ -135,9 +175,13 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal", "password hashing failed")
 			return
 		}
-		passwordHash = &hash
+		update.PasswordHash = &hash
 	}
-	err = h.store.UpdatePrincipal(r.Context(), r.PathValue("id"), status, passwordHash)
+	err = h.store.UpdatePrincipal(r.Context(), r.PathValue("id"), update)
+	if errors.Is(err, control.ErrUsernameExists) {
+		writeError(w, 409, "user_exists", "登录账号已存在")
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 404, "not_found", "user not found")
 		return
@@ -146,7 +190,7 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "update failed")
 		return
 	}
-	if passwordHash != nil {
+	if update.PasswordHash != nil {
 		_ = h.store.DeleteSessionsForPrincipal(r.Context(), r.PathValue("id"))
 	}
 	h.adminAudit(r.Context(), "update_user", "principal", r.PathValue("id"))
@@ -225,11 +269,12 @@ func (h *AdminHandler) createResource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_resource", err.Error())
 		return
 	}
-	item, err := h.store.CreateResource(r.Context(), resource)
+	items, err := h.store.CreateResources(r.Context(), []control.Resource{resource})
 	if err != nil {
 		writeError(w, 409, "resource_exists", "resource_key already exists")
 		return
 	}
+	item := items[0]
 	h.adminAudit(r.Context(), "create_resource", "resource", item.ID)
 	writeJSON(w, 201, item)
 }
@@ -459,9 +504,35 @@ func (h *AdminHandler) testAuthorization(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"allowed": decision.Allowed, "constraints": decision.Constraints})
 }
 func (h *AdminHandler) listAudits(w http.ResponseWriter, r *http.Request) {
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	items, err := h.store.ListAudits(r.Context(), page, pageSize)
+	query := r.URL.Query()
+	// Accept legacy first-page URLs, but not costly deep offset pagination.
+	if page := query.Get("page"); page != "" && page != "1" {
+		writeError(w, 400, "invalid_pagination", "use cursor pagination instead of page")
+		return
+	}
+	var beforeID uint64
+	if cursor := query.Get("cursor"); cursor != "" {
+		var err error
+		beforeID, err = strconv.ParseUint(cursor, 10, 64)
+		if err != nil || beforeID == 0 {
+			writeError(w, 400, "invalid_cursor", "cursor must be a positive audit ID")
+			return
+		}
+	}
+	pageSize := 20
+	if value := query.Get("page_size"); value != "" {
+		var err error
+		pageSize, err = strconv.Atoi(value)
+		if err != nil || pageSize < 1 || pageSize > 100 {
+			writeError(w, 400, "invalid_page_size", "page_size must be between 1 and 100")
+			return
+		}
+	}
+	items, err := h.store.ListAudits(r.Context(), beforeID, pageSize)
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, http.StatusServiceUnavailable, "audit_timeout", "audit query timed out; retry later")
+		return
+	}
 	respond(w, items, err)
 }
 

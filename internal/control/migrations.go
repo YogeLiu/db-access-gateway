@@ -130,4 +130,12 @@ var migrations = []string{
 	`ALTER TABLE database_resources
 		ADD COLUMN password_ciphertext BLOB NULL AFTER username,
 		MODIFY secret_ref VARCHAR(128) NULL`,
+	`ALTER TABLE audit_logs ADD INDEX idx_audit_request (request_id, id)`,
+	`ALTER TABLE audit_logs
+		ADD COLUMN sensitivity_status VARCHAR(24) NOT NULL DEFAULT 'unknown',
+		ADD COLUMN sensitive_columns VARCHAR(8192) NOT NULL DEFAULT '[]',
+		ADD COLUMN truncated BOOLEAN NOT NULL DEFAULT FALSE,
+		ADD COLUMN truncation_reason VARCHAR(32) NOT NULL DEFAULT ''`,
+	`ALTER TABLE masking_rules
+		MODIFY mode ENUM('plain','partial','full','name','content') NOT NULL`,
 }

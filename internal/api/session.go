@@ -18,9 +18,8 @@ const (
 )
 
 type WebAuth struct {
-	store        *control.Store
-	tokenPepper  string
-	cookieSecure bool
+	store       *control.Store
+	tokenPepper string
 }
 
 func NewWebAuth(store *control.Store, tokenPepper string) *WebAuth {
@@ -30,50 +29,33 @@ func NewWebAuth(store *control.Store, tokenPepper string) *WebAuth {
 func (a *WebAuth) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", a.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", a.logout)
-	mux.Handle("GET /api/v1/auth/me", a.RequireAny(http.HandlerFunc(a.me)))
-	mux.Handle("POST /api/v1/auth/password", a.RequireAny(http.HandlerFunc(a.changePassword)))
-}
-
-func (a *WebAuth) principal(r *http.Request) (control.Principal, [32]byte, error) {
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return control.Principal{}, [32]byte{}, errors.New("session missing")
-	}
-	digest := auth.Digest(a.tokenPepper, cookie.Value)
-	principal, err := a.store.PrincipalBySessionDigest(r.Context(), digest)
-	if err != nil {
-		return control.Principal{}, [32]byte{}, errors.New("session invalid")
-	}
-	return principal, digest, nil
+	mux.Handle("GET /api/v1/auth/me", a.require("", a.me))
+	mux.Handle("POST /api/v1/auth/password", a.require("", a.changePassword))
 }
 
 func (a *WebAuth) Principal(r *http.Request) (control.Principal, error) {
-	principal, _, err := a.principal(r)
-	return principal, err
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return control.Principal{}, errors.New("session missing")
+	}
+	return a.store.PrincipalBySessionDigest(r.Context(), auth.Digest(a.tokenPepper, cookie.Value))
 }
 
-func (a *WebAuth) RequireRole(role string, next http.Handler) http.Handler {
+type principalHandler func(http.ResponseWriter, *http.Request, control.Principal)
+
+// require passes the logged-in principal to next. An empty role accepts any user.
+func (a *WebAuth) require(role string, next principalHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, err := a.Principal(r)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
 			return
 		}
-		if principal.Role != role {
+		if role != "" && principal.Role != role {
 			writeError(w, http.StatusForbidden, "forbidden", "insufficient role")
 			return
 		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (a *WebAuth) RequireAny(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := a.Principal(r); err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-			return
-		}
-		next.ServeHTTP(w, r)
+		next(w, r, principal)
 	})
 }
 
@@ -106,21 +88,11 @@ func (a *WebAuth) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *WebAuth) me(w http.ResponseWriter, r *http.Request) {
-	principal, err := a.Principal(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
+func (a *WebAuth) me(w http.ResponseWriter, _ *http.Request, principal control.Principal) {
 	writeJSON(w, http.StatusOK, principal)
 }
 
-func (a *WebAuth) changePassword(w http.ResponseWriter, r *http.Request) {
-	principal, _, err := a.principal(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
+func (a *WebAuth) changePassword(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	var body struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -141,7 +113,7 @@ func (a *WebAuth) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "密码更新失败")
 		return
 	}
-	if err := a.store.UpdatePassword(r.Context(), principal.ID, hash); err != nil {
+	if err := a.store.UpdatePrincipal(r.Context(), principal.ID, control.PrincipalUpdate{PasswordHash: &hash}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "密码更新失败")
 		return
 	}
@@ -166,11 +138,11 @@ func (a *WebAuth) startSession(w http.ResponseWriter, ctx context.Context, princ
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: plain, Path: "/", Expires: expiresAt,
-		MaxAge: int(sessionTTL.Seconds()), HttpOnly: true, Secure: a.cookieSecure, SameSite: http.SameSiteLaxMode})
+		MaxAge: int(sessionTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	return nil
 }
 
 func (a *WebAuth) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: a.cookieSecure, SameSite: http.SameSiteLaxMode})
+		HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }

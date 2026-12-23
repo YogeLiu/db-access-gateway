@@ -26,7 +26,6 @@ export function UserWorkspace({
 }) {
   if (activeTab === 'my-access') return <MyAccess access={access} />
   if (activeTab === 'my-tokens') return <MyTokens tokens={tokens} refresh={refresh} fail={fail} />
-  if (activeTab === 'security') return <Security />
   return <UserOverview me={me} access={access} tokens={tokens} onTabChange={onTabChange} />
 }
 
@@ -149,7 +148,7 @@ function MyTokens({ tokens, refresh, fail }: { tokens: APIToken[]; refresh: () =
   )
 }
 
-function Security() {
+export function Security() {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')

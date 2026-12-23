@@ -33,8 +33,8 @@
 - 行数、结果大小、语句超时和写入影响行数限制；
 - 授权、资源版本和用户状态在执行前后复核，写事务提交前再次校验；
 - 保存 SQL 文本和 SHA-256 指纹的审计记录，不保存参数值、结果或数据库密码；
-- 支持按资源、表和字段配置明文、部分脱敏和全脱敏规则；
-- 内置连接池健康检查、坏连接剔除、并发建连合并和请求取消传递。
+- 支持按资源、表和字段配置明文、部分、姓名、报文内容和全脱敏规则，并在审计中标记涉及的敏感字段；
+- 内置连接池健康检查、坏连接剔除、并发建连合并；客户端断开后终止目标库上仍在执行的 SQL。
 
 ## 架构
 
@@ -199,12 +199,27 @@ MCP 客户端必须使用普通用户自己的 Token，不要使用 `ADMIN_TOKEN
 ```json
 {
   "resource_key": "orders",
-  "sql": "SELECT id, customer, amount FROM orders WHERE id = ?",
+  "sql": "SELECT id, customer, amount FROM orders WHERE id = ? LIMIT 1",
   "params": [{"type": "int", "value": "1"}],
   "max_rows": 50,
   "reason": "investigate order 1"
 }
 ```
+
+## 查询限制
+
+`SELECT` 必须带 `WHERE` 和 `LIMIT`，且 `LIMIT` 不能超过资源与授权中更严格的行数上限；`IN` 列表也有数量上限。允许 `SHOW INDEX` 和 `EXPLAIN SELECT`。
+
+客户端断开或超时后，网关会用同一账号向目标库发送 `KILL CONNECTION` 并确认语句已停止，详见[查询取消](docs/query-cancellation.md)。目标库需为 MySQL 5.7.8 及以上，且地址要稳定指向同一个实例。
+
+## 从旧版本升级
+
+备份控制库后直接启动新版本，迁移自动执行。以下行为有变化：
+
+- 没有 `WHERE` 或 `LIMIT` 的 `SELECT` 会被拒绝；
+- `GET /api/v1/admin/audits` 改为游标分页，不再返回 `total`，见[审计分页](docs/audit-pagination.md)；
+- `/mcp` 只接受 `POST`，`GET` 和 `DELETE` 返回 405；
+- 启用 `name` 或 `content` 脱敏规则后不要回退到旧版本，旧程序不识别这两种模式。
 
 ## 配置参考
 
@@ -215,6 +230,7 @@ MCP 客户端必须使用普通用户自己的 Token，不要使用 `ADMIN_TOKEN
 | `TOKEN_PEPPER` | 是 | 至少 32 个字符；用于 Token、Session 和数据库密码加密；不能随意更换 |
 | `DB_SECRET_<引用名>` | 兼容旧资源 | `.env.gateway-secrets.prod` 中旧版目标库密码；新资源直接在管理台填写 |
 | `HTTP_ADDR` | 否 | 默认 `:8080` |
+| `TARGET_TIME_ZONE` | 否 | 目标库会话时区，如 `+08:00`；不设置则使用目标库默认时区 |
 | `WEB_DIR` | 否 | 默认 `web/dist`；容器中为 `/app/web` |
 
 不要随意更换 `TOKEN_PEPPER`：当前实现用它计算已有 Token/Session 摘要、解密 Token 配置和数据库密码，直接更换会使已有凭据和数据库连接失效。
@@ -229,7 +245,7 @@ MCP 客户端必须使用普通用户自己的 Token，不要使用 `ADMIN_TOKEN
 - 环境变量 Secret 解析器不是完整 Secret Manager；
 - 控制库审计表本身不是不可篡改账本；
 - 不提供通用的列级 DLP 或行级安全策略；
-- 单实例部署最简单，多副本需要额外处理迁移锁、MCP Session 和连接池预算。
+- 单实例部署最简单，多副本需要额外处理迁移锁和连接池预算。
 
 因此，首版建议部署在内网或 VPN 中，并限制管理台的网络访问。
 
@@ -255,6 +271,12 @@ npm run dev
 
 ```bash
 make check
+```
+
+集成测试需要一个可丢弃的 MySQL，账号要能创建和删除数据库；不设置 `TEST_MYSQL_DSN` 时会跳过：
+
+```bash
+TEST_MYSQL_DSN='root:password@tcp(127.0.0.1:3306)/mysql' go test ./...
 ```
 
 验证记录见 [docs/verification.md](docs/verification.md)。

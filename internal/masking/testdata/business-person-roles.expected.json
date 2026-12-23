@@ -1,0 +1,112 @@
+{
+  "request_id": "synthetic-request",
+  "app_id": "test-app",
+  "bu_id": "test",
+  "user": {
+    "user_id": 1,
+    "phone": "******"
+  },
+  "order": {
+    "order_no": ""
+  },
+  "action": "renewal-period",
+  "company_id": 3,
+  "policy": {
+    "sku_name": "synthetic-product",
+    "policy_no": "TEST-POLICY",
+    "policy_id": 1,
+    "period": 2,
+    "amount": 2000,
+    "coverage": 30000000,
+    "pay_duration": "month",
+    "installmentList": null
+  },
+  "insured": [
+    {
+      "policy_id": 1,
+      "idno": "1101****0020",
+      "idtype": 0,
+      "name": "张*明",
+      "relation": 0,
+      "birthday": "1949-12-31",
+      "address": {
+        "province": "",
+        "city": "",
+        "province_code": "",
+        "city_code": "",
+        "county": "",
+        "street": "",
+        "detail": "",
+        "number": "",
+        "zip_code": ""
+      },
+      "extends": {
+        "picture_urls": null
+      }
+    }
+  ],
+  "applicant": {
+    "name": "李*红",
+    "idno": "1101****0020",
+    "idtype": 0,
+    "phone": "138****5678",
+    "address": {
+      "province": "",
+      "city": "",
+      "province_code": "",
+      "city_code": "",
+      "county": "",
+      "street": "",
+      "detail": "",
+      "number": "",
+      "zip_code": ""
+    }
+  },
+  "payer": {
+    "name": "王*华",
+    "idno": "1101****0020",
+    "idtype": 0,
+    "phone": "139****5678",
+    "address": {
+      "province": "",
+      "city": "",
+      "province_code": "",
+      "city_code": "",
+      "county": "",
+      "street": "",
+      "detail": "",
+      "number": "",
+      "zip_code": ""
+    }
+  },
+  "pay_man": {
+    "name": "赵*强",
+    "idno": "AB12****8901",
+    "phone": ""
+  },
+  "agent": {
+    "name": "陈*军",
+    "idtype": "",
+    "idno": "******",
+    "phone": ""
+  },
+  "company_applicant": {
+    "name": "合成保险公司",
+    "company_code": "",
+    "credit_code": ""
+  },
+  "claim": {
+    "id": 0,
+    "content": null
+  },
+  "notice": {
+    "status": 0
+  },
+  "discount": {
+    "amount": 0,
+    "Detail": ""
+  },
+  "correct": {
+    "duty_list": null
+  }
+}

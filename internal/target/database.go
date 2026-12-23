@@ -32,6 +32,7 @@ type ConnectionConfig struct {
 	User         string
 	Password     string
 	TLSMode      string
+	Location     *time.Location `json:"-"` // nil keeps the server's session time zone
 	DialTimeout  time.Duration
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
@@ -85,16 +86,22 @@ func (m *MySQLDB) Connect(ctx context.Context, config ConnectionConfig) error {
 	driverConfig.User = config.User
 	driverConfig.Passwd = config.Password
 	driverConfig.DBName = config.Database
-	driverConfig.ParseTime = true
-	driverConfig.Loc = time.Local
 	driverConfig.MultiStatements = false
 	driverConfig.InterpolateParams = false
 	driverConfig.AllowAllFiles = false
 	driverConfig.Timeout = dialTimeout
 	driverConfig.ReadTimeout = readTimeout
 	driverConfig.WriteTimeout = writeTimeout
-	driverConfig.Collation = "utf8mb4_unicode_ci"
-	driverConfig.Params = map[string]string{"charset": "utf8mb4"}
+	if err := driverConfig.Apply(mysql.Charset("utf8mb4", "utf8mb4_unicode_ci")); err != nil {
+		return errors.New("open target database failed")
+	}
+	driverConfig.ParseTime = true
+	driverConfig.Loc = time.Local
+	if config.Location != nil {
+		// Location is a fixed UTC offset whose name is valid as a MySQL time_zone.
+		driverConfig.Loc = config.Location
+		driverConfig.Params = map[string]string{"time_zone": "'" + config.Location.String() + "'"}
+	}
 
 	switch config.TLSMode {
 	case "required":
@@ -109,10 +116,12 @@ func (m *MySQLDB) Connect(ctx context.Context, config ConnectionConfig) error {
 		return errors.New("unsupported TLS mode")
 	}
 
-	db, err := sql.Open("mysql", driverConfig.FormatDSN())
+	// A DSN round trip would reject offset locations: they are not zone names.
+	connector, err := mysql.NewConnector(driverConfig)
 	if err != nil {
 		return errors.New("open target database failed")
 	}
+	db := sql.OpenDB(connector)
 	configureSQLConnectionPool(db)
 
 	pingCtx, cancel := context.WithTimeout(ctx, dialTimeout)

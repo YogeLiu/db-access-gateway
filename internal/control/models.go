@@ -77,44 +77,55 @@ type APIToken struct {
 	CreatedAt       time.Time  `json:"created_at"`
 }
 
+// SensitiveColumn records where a query used a column that has a masking rule.
+type SensitiveColumn struct {
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	Usage  string `json:"usage"`
+	Mode   string `json:"mode"`
+}
+
 type AuditLog struct {
-	ID             uint64    `json:"id"`
-	RequestID      string    `json:"request_id"`
-	PrincipalID    *string   `json:"principal_id,omitempty"`
-	Username       *string   `json:"username,omitempty"`
-	ResourceID     *string   `json:"resource_id,omitempty"`
-	ResourceKey    *string   `json:"resource_key,omitempty"`
-	Tool           string    `json:"tool"`
-	Action         *string   `json:"action,omitempty"`
-	SQLFingerprint *string   `json:"sql_fingerprint,omitempty"`
-	SQLText        *string   `json:"sql_text,omitempty"`
-	Reason         *string   `json:"reason,omitempty"`
-	Outcome        string    `json:"outcome"`
-	RowCount       *int64    `json:"row_count,omitempty"`
-	DurationMS     *int64    `json:"duration_ms,omitempty"`
-	ErrorCode      *string   `json:"error_code,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	SensitivityStatus string            `json:"sensitivity_status"`
+	SensitiveColumns  []SensitiveColumn `json:"sensitive_columns"`
+	Truncated         bool              `json:"truncated"`
+	TruncationReason  string            `json:"truncation_reason,omitempty"`
+	ID                uint64            `json:"id"`
+	RequestID         string            `json:"request_id"`
+	PrincipalID       *string           `json:"principal_id,omitempty"`
+	Username          *string           `json:"username,omitempty"`
+	ResourceID        *string           `json:"resource_id,omitempty"`
+	ResourceKey       *string           `json:"resource_key,omitempty"`
+	Tool              string            `json:"tool"`
+	Action            *string           `json:"action,omitempty"`
+	SQLFingerprint    *string           `json:"sql_fingerprint,omitempty"`
+	SQLText           *string           `json:"sql_text,omitempty"`
+	Reason            *string           `json:"reason,omitempty"`
+	Outcome           string            `json:"outcome"`
+	RowCount          *int64            `json:"row_count,omitempty"`
+	DurationMS        *int64            `json:"duration_ms,omitempty"`
+	ErrorCode         *string           `json:"error_code,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
 }
 
 type AuditEvent struct {
-	RequestID      string
-	PrincipalID    *string
-	ResourceID     *string
-	Tool           string
-	Action         *string
-	SQLFingerprint *string
-	SQLText        *string
-	Reason         *string
-	Outcome        string
-	RowCount       *int64
-	DurationMS     *int64
-	ErrorCode      *string
+	TruncationReason string
+	RequestID        string
+	PrincipalID      *string
+	ResourceID       *string
+	Tool             string
+	Action           *string
+	SQLFingerprint   *string
+	SQLText          *string
+	Reason           *string
+	Outcome          string
+	RowCount         *int64
+	DurationMS       *int64
+	ErrorCode        *string
 }
 
 type AuditPage struct {
 	Items      []AuditLog `json:"items"`
-	Page       int        `json:"page"`
 	PageSize   int        `json:"page_size"`
-	Total      int64      `json:"total"`
-	TotalPages int        `json:"total_pages"`
+	NextCursor string     `json:"next_cursor"`
 }

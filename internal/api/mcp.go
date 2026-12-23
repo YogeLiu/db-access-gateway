@@ -5,32 +5,47 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yogel/db-access-gateway/internal/auth"
 	"github.com/yogel/db-access-gateway/internal/control"
+	"github.com/yogel/db-access-gateway/internal/id"
 	queryservice "github.com/yogel/db-access-gateway/internal/query"
 )
 
 type principalContextKey struct{}
 
+type mcpPrincipalStore interface {
+	PrincipalByTokenDigest(context.Context, [32]byte) (control.Principal, error)
+}
+
 type MCPHandler struct {
-	store       *control.Store
+	store       mcpPrincipalStore
 	service     *queryservice.Service
 	tokenPepper string
 	handler     http.Handler
+	requests    sync.Map
 }
 
 func NewMCPHandler(store *control.Store, service *queryservice.Service, tokenPepper string) *MCPHandler {
 	h := &MCPHandler{store: store, service: service, tokenPepper: tokenPepper}
-	server := h.newServer()
-	h.handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{JSONResponse: true, SessionTimeout: 30 * time.Minute})
+	h.handler = h.withRequestContext(newMCPTransport(h.newServer()))
 	return h
+}
+
+func newMCPTransport(server *mcp.Server) http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+		Stateless:                    true,
+		JSONResponse:                 true,
+		PropagateRequestCancellation: true,
+	})
 }
 
 func (h *MCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +57,12 @@ func (h *MCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	principal, err := h.store.PrincipalByTokenDigest(r.Context(), auth.Digest(h.tokenPepper, token))
 	if err != nil {
 		h.unauthorized(w)
+		return
+	}
+	// The stateless transport offers neither standalone SSE (GET) nor sessions (DELETE).
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not offered; use POST", http.StatusMethodNotAllowed)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -94,14 +115,16 @@ type describeResult struct {
 	ResourceKey string                `json:"resource_key"`
 	Table       string                `json:"table"`
 	Columns     []queryservice.Column `json:"columns"`
+	Indexes     []queryservice.Index  `json:"indexes"`
 }
 
 func (h *MCPHandler) newServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "db-access-gateway", Version: "0.1.0"}, nil)
+	server.AddReceivingMiddleware(logMCPMethod, h.cancelOnDisconnect)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_databases", Description: "List only the database resources granted to the authenticated user. Credentials and physical hosts are never returned."}, h.listResources)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tables", Description: "List tables and views for one granted database resource. Requires schema_read or a higher action."}, h.listTables)
-	mcp.AddTool(server, &mcp.Tool{Name: "describe_table", Description: "Describe columns for one table on a granted database resource. Requires schema_read or a higher action."}, h.describeTable)
-	mcp.AddTool(server, &mcp.Tool{Name: "query_sql", Description: "Execute one MySQL SELECT, INSERT, UPDATE, or DELETE. SELECT requires query_read; DML requires query_write. DDL, multiple statements, cross-database access, locking SELECT, comments, dangerous functions, UPDATE/DELETE without WHERE are rejected."}, h.querySQL)
+	mcp.AddTool(server, &mcp.Tool{Name: "describe_table", Description: "Describe columns and index key parts for one table on a granted database resource. Index parts are ordered by name and seq_in_index, including uniqueness, prefix length, and type. Read this before writing SQL for an unfamiliar table. Requires schema_read or a higher action."}, h.describeTable)
+	mcp.AddTool(server, &mcp.Tool{Name: "query_sql", Description: "Execute one MySQL SELECT, INSERT, UPDATE, DELETE, SHOW INDEX FROM table, or EXPLAIN SELECT. SHOW INDEX requires schema_read and no LIMIT. EXPLAIN requires query_read; only TRADITIONAL format is supported, never ANALYZE. SELECT (also inside EXPLAIN) requires query_read and an explicit LIMIT; OFFSET is optional. Table-reading SELECTs, including subqueries and UNION branches, require WHERE. SELECT LIMIT and each IN/NOT IN list must not exceed the effective resource/grant row cap. LIMIT placeholders must use int parameters. DML requires query_write. DDL, other SHOW commands, multiple statements, cross-database access, locking SELECT, comments, dangerous functions, UPDATE/DELETE without WHERE are rejected."}, h.querySQL)
 	return server
 }
 
@@ -140,7 +163,7 @@ func (h *MCPHandler) describeTable(ctx context.Context, _ *mcp.CallToolRequest, 
 	if err != nil {
 		return toolError(safeMessage(err)), describeResult{}, nil
 	}
-	return &mcp.CallToolResult{}, describeResult{ResourceKey: args.ResourceKey, Table: args.Table, Columns: items}, nil
+	return &mcp.CallToolResult{}, describeResult{ResourceKey: args.ResourceKey, Table: args.Table, Columns: items.Columns, Indexes: items.Indexes}, nil
 }
 func (h *MCPHandler) querySQL(ctx context.Context, _ *mcp.CallToolRequest, args queryArgs) (*mcp.CallToolResult, queryservice.Result, error) {
 	p, err := principalFrom(ctx)
@@ -190,4 +213,66 @@ func safeMessage(err error) string {
 		return "request failed"
 	}
 	return message
+}
+
+// logMCPMethod records who called what and how it ended, never arguments or results.
+func logMCPMethod(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		started := time.Now()
+		result, err := next(ctx, method, req)
+		fields := []any{"rpc_method", method, "duration_ms", time.Since(started).Milliseconds()}
+		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
+			fields = append(fields, "tool_name", params.Name)
+		}
+		if principal, principalErr := principalFrom(ctx); principalErr == nil {
+			fields = append(fields, "principal_id", principal.ID)
+		}
+		call, isCall := result.(*mcp.CallToolResult)
+		if err != nil || isCall && call.IsError {
+			slog.WarnContext(ctx, "mcp request failed", append(fields, "error_type", fmt.Sprintf("%T", err))...)
+		} else {
+			slog.InfoContext(ctx, "mcp request completed", fields...)
+		}
+		return result, err
+	}
+}
+
+// Legacy protocol handlers can outlive their HTTP request. Bind each tool to
+// its own POST, never to an initialization request or a standalone SSE GET.
+const requestContextHeader = "X-Gateway-Request-Context"
+
+func (h *MCPHandler) cancelOnDisconnect(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method != "tools/call" || req.GetExtra() == nil {
+			return next(ctx, method, req)
+		}
+		key := req.GetExtra().Header.Get(requestContextHeader)
+		if key == "" {
+			return next(ctx, method, req)
+		}
+		value, ok := h.requests.Load(key)
+		if !ok {
+			// The POST may already have disconnected while SDK dispatch was queued.
+			return nil, context.Canceled
+		}
+		requestCtx := value.(context.Context)
+		ctx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(requestCtx, cancel)
+		defer stop()
+		defer cancel()
+		if requestCtx.Err() != nil {
+			cancel()
+		}
+		return next(ctx, method, req)
+	}
+}
+
+func (h *MCPHandler) withRequestContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := id.New()
+		r.Header.Set(requestContextHeader, key)
+		h.requests.Store(key, r.Context())
+		defer h.requests.Delete(key)
+		next.ServeHTTP(w, r)
+	})
 }
