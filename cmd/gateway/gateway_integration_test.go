@@ -55,7 +55,7 @@ func (c *client) send(ctx context.Context, method, path string, body any) (int, 
 	if err != nil {
 		return 0, nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	out, err := io.ReadAll(res.Body)
 	return res.StatusCode, out, err
 }
@@ -114,7 +114,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	defer func() { _ = admin.Close() }()
 	admin.SetMaxOpenConns(1)
 	suffix := time.Now().UnixNano()
 	controlDB, targetDB := fmt.Sprintf("gateway_control_%d", suffix), fmt.Sprintf("gateway_target_%d", suffix)
@@ -144,12 +144,12 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if err := prepareControlStore(context.Background(), store); err != nil {
 		t.Fatal(err)
 	}
 	registry := target.NewRegistry(cfg.TargetLocation)
-	defer registry.Close()
+	defer func() { _ = registry.Close() }()
 	server := httptest.NewServer(newMux(cfg, store, registry))
 	defer server.Close()
 

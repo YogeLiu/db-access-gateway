@@ -39,12 +39,12 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open control store: %w", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if err := prepareControlStore(ctx, store); err != nil {
 		return err
 	}
 	registry := target.NewRegistry(cfg.TargetLocation)
-	defer registry.Close()
+	defer func() { _ = registry.Close() }()
 
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: securityHeaders(newMux(cfg, store, registry)),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
