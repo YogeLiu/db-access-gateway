@@ -1,4 +1,5 @@
-import { useEffect, useId, type ReactNode } from 'react'
+import { useEffect, useId, type InputHTMLAttributes, type ReactNode } from 'react'
+import { deniedOutcomes } from '../lib/policy'
 
 type NoticeKind = 'error' | 'success' | 'info'
 
@@ -35,7 +36,7 @@ export function MetricCard({
   label: string
   value: number | string
   detail: string
-  tone?: 'default' | 'warning' | 'danger'
+  tone?: 'default' | 'danger'
 }) {
   return (
     <article className={`metricCard metricCard-${tone}`}>
@@ -61,7 +62,7 @@ export function Status({ value }: { value: string }) {
     FAILED: '失败',
   }
   const good = ['active', 'enabled', 'SUCCEEDED', 'COMMITTED'].includes(value)
-  const bad = ['disabled', 'DENIED', 'REJECTED', 'FAILED'].includes(value)
+  const bad = value === 'disabled' || deniedOutcomes.includes(value)
   return (
     <span className={`status ${good ? 'statusGood' : ''} ${bad ? 'statusBad' : ''}`} title={value}>
       <i aria-hidden="true" />
@@ -193,11 +194,39 @@ export function Modal({
   )
 }
 
-export function ModalActions({ onCancel, submit }: { onCancel: () => void; submit: string }) {
+export function ModalActions({ onCancel, submit, busy = false, busyLabel = submit, danger = false }: {
+  onCancel: () => void
+  submit: string
+  busy?: boolean
+  busyLabel?: string
+  danger?: boolean
+}) {
   return (
     <div className="modalActions">
-      <button type="button" className="button buttonSecondary" onClick={onCancel}>取消</button>
-      <button type="submit" className="button buttonPrimary">{submit}</button>
+      <button type="button" className="button buttonSecondary" onClick={onCancel} disabled={busy}>取消</button>
+      <button type="submit" className={`button ${danger ? 'grantRevokeButton' : 'buttonPrimary'}`} disabled={busy}>{busy ? busyLabel : submit}</button>
+    </div>
+  )
+}
+
+export function Field({ id, label, onChange, ...input }: {
+  id: string
+  label: string
+  onChange: (value: string) => void
+} & Omit<InputHTMLAttributes<HTMLInputElement>, 'id' | 'onChange'>) {
+  return <label htmlFor={id}>{label}<input id={id} {...input} onChange={(event) => onChange(event.target.value)} /></label>
+}
+
+export function ListToolbar({ query, onQueryChange, placeholder, count }: {
+  query: string
+  onQueryChange: (value: string) => void
+  placeholder: string
+  count: number
+}) {
+  return (
+    <div className="listToolbar">
+      <SearchField value={query} onChange={onQueryChange} placeholder={placeholder} />
+      <span className="resultCount">{count} 项</span>
     </div>
   )
 }

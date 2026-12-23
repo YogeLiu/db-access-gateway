@@ -23,10 +23,9 @@ func inspectExplain(sqlText, databaseName string) (Plan, error) {
 	if plan.Kind != "select" {
 		return Plan{}, errors.New("only EXPLAIN SELECT is allowed")
 	}
-	plan.ExplainedSQL = plan.SQL
 	// Never inherit a session's JSON/TREE default, which can include predicate values.
 	plan.SQL = "EXPLAIN FORMAT=TRADITIONAL " + plan.SQL
-	plan.Kind = "explain"
+	plan.Kind = KindExplain
 	return plan, nil
 }
 

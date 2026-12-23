@@ -285,7 +285,7 @@ func contentExcludedScalar(key string, value any) bool {
 	case string:
 		// Only atomic metadata is exempt; embedded JSON or prose still recurses.
 		for _, r := range v {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' || r == '*') {
+			if r > unicode.MaxASCII || !asciiAlphaNumeric(byte(r)) && !strings.ContainsRune("_-.*", r) {
 				return false
 			}
 		}

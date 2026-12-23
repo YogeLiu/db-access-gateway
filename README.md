@@ -291,7 +291,9 @@ internal/sqlguard/  MySQL AST 安全检查
 internal/query/     授权、执行、提交前复核、审计
 internal/target/    目标连接池和 Secret 引用解析
 internal/control/   控制面模型、迁移和存储
-internal/masking/   字段脱敏规则和 SQL 重写
+internal/masking/   字段脱敏规则和 SQL 列来源分析
+internal/sqlrows/   查询结果收集
+internal/testdb/    测试用 MySQL 与模拟连接
 web/                React 管理台
 docs/               安全、调研和验证记录
 ```

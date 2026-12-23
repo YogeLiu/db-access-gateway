@@ -2,13 +2,14 @@ package query
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/yogel/db-access-gateway/internal/authz"
 	"github.com/yogel/db-access-gateway/internal/control"
+	"github.com/yogel/db-access-gateway/internal/masking"
+	"github.com/yogel/db-access-gateway/internal/sqlrows"
 	"github.com/yogel/db-access-gateway/internal/target"
 )
 
@@ -41,116 +42,103 @@ func (s *Service) VisibleResources(ctx context.Context, principal control.Princi
 }
 
 func (s *Service) ListTables(ctx context.Context, principal control.Principal, resourceKey string) ([]Table, error) {
-	resource, err := s.schemaResource(ctx, principal, resourceKey)
-	if err != nil {
-		return nil, err
-	}
-	db, err := s.registry.Get(ctx, resource)
-	if err != nil {
-		return nil, err
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, effectiveTimeout(resource.StatementTimeoutMS, nil))
-	defer cancel()
-	execution, err := target.StartExecution(queryCtx, db, resource, "")
-	if err != nil {
-		return nil, err
-	}
-	defer execution.Close()
-	rows, err := execution.QueryContext(queryCtx, `SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES
-		WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME`, resource.DatabaseName)
-	if err != nil {
-		return nil, errors.New("schema query failed")
-	}
-	defer rows.Close()
-	out := make([]Table, 0)
-	for rows.Next() {
-		var item Table
-		if err := rows.Scan(&item.Name, &item.Type); err != nil {
-			return nil, err
+	var tables []Table
+	err := s.withSchema(ctx, principal, resourceKey, func(ctx context.Context, resource control.Resource, db *target.Execution) error {
+		rows, err := db.QueryContext(ctx, `SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES
+			WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME`, resource.DatabaseName)
+		if err != nil {
+			return errors.New("schema query failed")
 		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+		tables, err = sqlrows.Collect(rows, func(row sqlrows.Scanner) (t Table, err error) {
+			err = row.Scan(&t.Name, &t.Type)
+			return t, err
+		})
+		return err
+	})
+	return tables, err
 }
 
 func (s *Service) DescribeTable(ctx context.Context, principal control.Principal, resourceKey, tableName string) (TableDescription, error) {
 	if strings.TrimSpace(tableName) == "" {
 		return TableDescription{}, errors.New("table is required")
 	}
-	resource, err := s.schemaResource(ctx, principal, resourceKey)
+	var out TableDescription
+	err := s.withSchema(ctx, principal, resourceKey, func(ctx context.Context, resource control.Resource, db *target.Execution) error {
+		rules, err := s.store.MaskRules(ctx, resource.ID)
+		if err != nil {
+			return errors.New("masking policy unavailable")
+		}
+		columns, tableType, err := readColumns(ctx, db, resource.DatabaseName, tableName)
+		if err != nil {
+			return err
+		}
+		for i := range columns {
+			hideDefault(&columns[i], rules, tableName)
+		}
+		out = TableDescription{Columns: columns, Indexes: []Index{}}
+		// Views have columns but do not own indexes; SHOW INDEX only accepts base tables.
+		if tableType == "BASE TABLE" {
+			out.Indexes, err = readIndexes(ctx, db, resource.DatabaseName, tableName)
+		}
+		return err
+	})
 	if err != nil {
 		return TableDescription{}, err
+	}
+	return out, nil
+}
+
+// withSchema runs read on the target once the user is known to hold schema_read.
+func (s *Service) withSchema(ctx context.Context, principal control.Principal, resourceKey string, read func(context.Context, control.Resource, *target.Execution) error) error {
+	resource, err := s.store.GetResourceByKey(ctx, strings.TrimSpace(resourceKey))
+	if err != nil {
+		return errors.New("resource is not available")
+	}
+	if _, err := s.authorize(ctx, principal, resource, authz.SchemaRead); err != nil {
+		return err
 	}
 	db, err := s.registry.Get(ctx, resource)
 	if err != nil {
-		return TableDescription{}, err
+		return err
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, effectiveTimeout(resource.StatementTimeoutMS, nil))
+	ctx, cancel := context.WithTimeout(ctx, effectiveTimeout(resource.StatementTimeoutMS, nil))
 	defer cancel()
-	rules, err := s.store.MaskRules(queryCtx, resource.ID)
+	execution, err := target.StartExecution(ctx, db, resource, "")
 	if err != nil {
-		return TableDescription{}, errors.New("masking policy unavailable")
-	}
-	execution, err := target.StartExecution(queryCtx, db, resource, "")
-	if err != nil {
-		return TableDescription{}, err
+		return err
 	}
 	defer execution.Close()
-	rows, err := execution.QueryContext(queryCtx, `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY,
-		c.COLUMN_DEFAULT, c.EXTRA, t.TABLE_TYPE FROM information_schema.COLUMNS c
-		JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
-		WHERE c.TABLE_SCHEMA=? AND c.TABLE_NAME=? ORDER BY c.ORDINAL_POSITION`,
-		resource.DatabaseName, tableName)
-	if err != nil {
-		return TableDescription{}, errors.New("schema query failed")
-	}
-	defer rows.Close()
-	out := make([]Column, 0)
-	var tableType string
-	for rows.Next() {
-		var item Column
-		var nullable string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&item.Name, &item.DataType, &item.ColumnType, &nullable, &item.Key, &defaultValue, &item.Extra, &tableType); err != nil {
-			return TableDescription{}, err
-		}
-		item.Nullable = nullable == "YES"
-		if defaultValue.Valid {
-			value := defaultValue.String
-			for _, rule := range rules {
-				if rule.TableName == tableName && strings.EqualFold(rule.ColumnName, item.Name) && rule.Mode != "plain" {
-					value = "******"
-					break
-				}
-			}
-			item.Default = &value
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return TableDescription{}, err
-	}
-	if err := rows.Close(); err != nil {
-		return TableDescription{}, err
-	}
-	// Views have columns but do not own indexes; SHOW INDEX only accepts base tables.
-	if tableType != "BASE TABLE" {
-		return TableDescription{Columns: out, Indexes: []Index{}}, nil
-	}
-	indexes, err := readIndexes(queryCtx, execution, resource.DatabaseName, tableName)
-	if err != nil {
-		return TableDescription{}, err
-	}
-	return TableDescription{Columns: out, Indexes: indexes}, nil
+	return read(ctx, resource, execution)
 }
 
-func (s *Service) schemaResource(ctx context.Context, principal control.Principal, resourceKey string) (control.Resource, error) {
-	resource, err := s.store.GetResourceByKey(ctx, strings.TrimSpace(resourceKey))
+func readColumns(ctx context.Context, db masking.Queryer, database, table string) ([]Column, string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_KEY,
+		c.COLUMN_DEFAULT, c.EXTRA, t.TABLE_TYPE FROM information_schema.COLUMNS c
+		JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
+		WHERE c.TABLE_SCHEMA=? AND c.TABLE_NAME=? ORDER BY c.ORDINAL_POSITION`, database, table)
 	if err != nil {
-		return control.Resource{}, errors.New("resource is not available")
+		return nil, "", errors.New("schema query failed")
 	}
-	_, err = s.authorize(ctx, principal, resource, authz.SchemaRead)
-	return resource, err
+	var tableType string
+	columns, err := sqlrows.Collect(rows, func(row sqlrows.Scanner) (c Column, err error) {
+		err = row.Scan(&c.Name, &c.DataType, &c.ColumnType, &c.Nullable, &c.Key, &c.Default, &c.Extra, &tableType)
+		return c, err
+	})
+	return columns, tableType, err
+}
+
+// hideDefault masks a default value, which is data, on a sensitive column.
+func hideDefault(column *Column, rules []control.MaskRule, table string) {
+	if column.Default == nil {
+		return
+	}
+	for _, rule := range rules {
+		if rule.Masks() && rule.Matches(table, column.Name) {
+			hidden := masking.Hidden
+			column.Default = &hidden
+			return
+		}
+	}
 }
 
 // authorize re-reads the current user, resource version and grants, so callers
@@ -177,8 +165,8 @@ func (s *Service) authorize(ctx context.Context, principal control.Principal, re
 
 func effectiveRows(resourceLimit uint32, grantLimit *uint32, requested uint32) uint32 {
 	limit := resourceLimit
-	if limit == 0 || limit > 1000 {
-		limit = 1000
+	if limit == 0 || limit > control.MaxRows {
+		limit = control.MaxRows
 	}
 	if grantLimit != nil && *grantLimit < limit {
 		limit = *grantLimit
@@ -191,14 +179,11 @@ func effectiveRows(resourceLimit uint32, grantLimit *uint32, requested uint32) u
 
 func effectiveTimeout(resourceMS uint32, grantMS *uint32) time.Duration {
 	ms := resourceMS
-	if ms == 0 || ms > 10000 {
-		ms = 10000
+	if ms == 0 || ms > control.MaxStatementTimeoutMS {
+		ms = control.MaxStatementTimeoutMS
 	}
-	if grantMS != nil && *grantMS < ms {
-		ms = *grantMS
+	if grantMS != nil {
+		ms = min(ms, *grantMS)
 	}
-	if ms < 100 {
-		ms = 100
-	}
-	return time.Duration(ms) * time.Millisecond
+	return time.Duration(max(ms, control.MinStatementTimeoutMS)) * time.Millisecond
 }

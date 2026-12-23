@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
 try {
-  const { AdminWorkspace, AuditTable } = await server.ssrLoadModule('/src/features/admin.tsx')
+  const { AdminWorkspace } = await server.ssrLoadModule('/src/features/admin.tsx')
+  const { AuditTable } = await server.ssrLoadModule('/src/features/admin/Audits.tsx')
   const props = {
     activeTab: 'audits', users: [], resources: [], grants: [], audits: [],
     auditMeta: { page: 1, hasNext: true, loading: false },

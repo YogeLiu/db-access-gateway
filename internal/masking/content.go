@@ -5,11 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
-	"sort"
 	"strings"
-	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/yogel/db-access-gateway/internal/control"
@@ -19,7 +15,6 @@ const (
 	MaxContentBytes      = 256 << 10
 	MaxContentQueryBytes = 2 << 20
 	maxContentDepth      = 16
-	contentHidden        = "******"
 )
 
 // ContentMatches counts sensitive values, not characters.
@@ -66,7 +61,7 @@ func ApplyContent(ctx context.Context, text string) (ContentResult, error) {
 }
 
 func hiddenContent(reason string) ContentResult {
-	return ContentResult{MaskedSample: contentHidden, FullyHidden: true, Reason: reason}
+	return ContentResult{MaskedSample: Hidden, FullyHidden: true, Reason: reason}
 }
 
 func (s *contentScanner) text(text, parent string, depth int) (string, error) {
@@ -189,7 +184,7 @@ func (s *contentScanner) jsonValue(value any, parent string, depth int) (any, er
 				case json.Number:
 					v[key] = maskContentValue(string(scalar), kind)
 				default:
-					v[key] = contentHidden
+					v[key] = Hidden
 				}
 				continue
 			}
@@ -220,19 +215,17 @@ func (s *contentScanner) jsonValue(value any, parent string, depth int) (any, er
 }
 
 func maskContentValue(value, kind string) string {
-	if kind == "phone" && value == "" {
-		return ""
-	}
 	if kind == "name" {
-		return Apply(value, control.MaskRule{Mode: "name"}).(string)
+		return Apply(value, control.MaskRule{Mode: control.MaskName}).(string)
 	}
 	prefix, suffix := 3, 4
-	if kind == "id_card" {
+	switch kind {
+	case "id_card":
 		prefix = 4
-	} else if kind == "bank_card" {
+	case "bank_card":
 		prefix = 6
 	}
-	return Apply(value, control.MaskRule{Mode: "partial", KeepPrefix: &prefix, KeepSuffix: &suffix}).(string)
+	return Apply(value, control.MaskRule{Mode: control.MaskPartial, KeepPrefix: &prefix, KeepSuffix: &suffix}).(string)
 }
 
 func (s *contentScanner) addMatch(kind string) {
@@ -246,205 +239,4 @@ func (s *contentScanner) addMatch(kind string) {
 	case "bank_card":
 		s.matches.BankCard++
 	}
-}
-
-var contentLabels = regexp.MustCompile(`(投保人姓名|被保人姓名|身份证号码|身份证号|手机号码|联系电话|手机号|身份证|投保人|被保人|姓名|手机)[\t\r\n\p{Zs}]*[:：=][\t\p{Zs}]*`)
-var contentNumbers = regexp.MustCompile(`[0-9]+[xX]?`)
-
-type contentMatch struct {
-	start, end int
-	kind       string
-	hide       bool
-}
-
-func (s *contentScanner) freeText(text string, depth int) (string, error) {
-	matches := make([]contentMatch, 0)
-	for _, loc := range contentLabels.FindAllStringSubmatchIndex(text, -1) {
-		if err := s.ctx.Err(); err != nil {
-			return "", err
-		}
-		label := text[loc[2]:loc[3]]
-		kind := "name"
-		if strings.Contains(label, "手机") || label == "联系电话" {
-			kind = "phone"
-		} else if strings.HasPrefix(label, "身份证") {
-			kind = "id_card"
-		}
-		start := loc[1]
-		end := start
-		hide := false
-		if start < len(text) && (text[start] == '{' || text[start] == '[') {
-			var err error
-			end, err = s.structuredLabelEnd(text, start, depth)
-			if err != nil {
-				return "", err
-			}
-			hide = true
-		} else if start < len(text) && (text[start] == '\'' || text[start] == '"') {
-			quote := text[start]
-			start++
-			end = start
-			for end < len(text) && text[end] != quote {
-				if text[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end >= len(text) {
-				return "", errors.New("invalid_json")
-			}
-			// Escaped text or encoded structures are not safe to partially expose.
-			raw := text[start:end]
-			value := strings.TrimSpace(raw)
-			start += len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
-			end = start + len(value)
-			hide = strings.ContainsRune(value, '\\') || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")
-		} else {
-			for end < len(text) {
-				r, size := utf8.DecodeRuneInString(text[end:])
-				if strings.ContainsRune(",，;；\r\n\"'", r) {
-					break
-				}
-				end += size
-			}
-			value := text[start:end]
-			start += len(value) - len(strings.TrimLeftFunc(value, unicode.IsSpace))
-			end = start + len(strings.TrimSpace(value))
-		}
-		if kind == "phone" && start == end {
-			continue
-		}
-		matches = append(matches, contentMatch{start: start, end: end, kind: kind, hide: hide})
-	}
-	for _, loc := range contentNumbers.FindAllStringIndex(text, -1) {
-		if err := s.ctx.Err(); err != nil {
-			return "", err
-		}
-		start, end := loc[0], loc[1]
-		if start > 0 && asciiAlphaNumeric(text[start-1]) || end < len(text) && asciiAlphaNumeric(text[end]) {
-			continue
-		}
-		value := text[start:end]
-		kind := ""
-		if validContentID(value) {
-			kind = "id_card"
-		} else if isContentPhone(value) {
-			kind = "phone"
-		}
-		if kind != "" {
-			matches = append(matches, contentMatch{start: start, end: end, kind: kind})
-		}
-	}
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].start != matches[j].start {
-			return matches[i].start < matches[j].start
-		}
-		if matches[i].end != matches[j].end {
-			return matches[i].end > matches[j].end
-		}
-		return contentPriority(matches[i].kind) > contentPriority(matches[j].kind)
-	})
-	// Deduplicate original intervals before merging so overlap expansion cannot
-	// count the same candidate again. The sort puts the stricter kind first.
-	unique := matches[:0]
-	for _, candidate := range matches {
-		if len(unique) > 0 {
-			last := &unique[len(unique)-1]
-			if last.start == candidate.start && last.end == candidate.end {
-				last.hide = last.hide || candidate.hide
-				continue
-			}
-		}
-		unique = append(unique, candidate)
-	}
-	matches = unique
-	var out strings.Builder
-	position := 0
-	for i := 0; i < len(matches); {
-		current := matches[i]
-		s.addMatch(current.kind)
-		j := i + 1
-		for j < len(matches) && (matches[j].start < current.end || matches[j].start == current.start && matches[j].end == current.end) {
-			next := matches[j]
-			if next.start != current.start || next.end != current.end {
-				current.hide = true
-				s.addMatch(next.kind)
-			}
-			if next.end > current.end {
-				current.end = next.end
-			}
-			j++
-		}
-		out.WriteString(text[position:current.start])
-		if current.hide {
-			out.WriteString(contentHidden)
-		} else {
-			out.WriteString(maskContentValue(text[current.start:current.end], current.kind))
-		}
-		position = current.end
-		i = j
-	}
-	out.WriteString(text[position:])
-	return out.String(), nil
-}
-
-// A labeled object/array is a sensitive subtree, including its internal
-// delimiters. A malformed subtree makes the whole cell unsafe to display.
-func (s *contentScanner) structuredLabelEnd(text string, start, depth int) (int, error) {
-	decoder := json.NewDecoder(strings.NewReader(text[start:]))
-	decoder.UseNumber()
-	if _, err := s.readJSON(decoder, depth); err != nil {
-		return 0, err
-	}
-	return start + int(decoder.InputOffset()), nil
-}
-
-func contentPriority(kind string) int {
-	switch kind {
-	case "id_card":
-		return 3
-	case "phone":
-		return 2
-	default:
-		return 1
-	}
-}
-
-func asciiAlphaNumeric(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-}
-
-func isContentPhone(value string) bool {
-	if len(value) != 11 || value[0] != '1' || value[1] < '3' || value[1] > '9' {
-		return false
-	}
-	for i := 2; i < len(value); i++ {
-		if value[i] < '0' || value[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func validContentID(value string) bool {
-	if len(value) != 18 || value[0] < '1' || value[0] > '9' {
-		return false
-	}
-	weights := [...]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
-	sum := 0
-	for i, weight := range weights {
-		if value[i] < '0' || value[i] > '9' {
-			return false
-		}
-		sum += int(value[i]-'0') * weight
-	}
-	if _, err := time.Parse("20060102", value[6:14]); err != nil {
-		return false
-	}
-	check := "10X98765432"[sum%11]
-	last := value[17]
-	if last == 'x' {
-		last = 'X'
-	}
-	return last == check
 }

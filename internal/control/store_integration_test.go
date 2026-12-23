@@ -5,17 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
+	"github.com/yogel/db-access-gateway/internal/testdb"
 )
 
 const testPepper = "test-pepper-0123456789abcdef0123"
 
-// newTestStore migrates a separate schema on TEST_MYSQL_DSN and drops it afterwards.
-// The DSN needs CREATE/DROP DATABASE on a disposable server; never use production.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	store := newEmptyTestStore(t)
@@ -27,26 +24,7 @@ func newTestStore(t *testing.T) *Store {
 
 func newEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
-	dsn := os.Getenv("TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("TEST_MYSQL_DSN not set")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.DBName = ""
-	admin, err := sql.Open("mysql", cfg.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	cfg.DBName = fmt.Sprintf("gateway_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE DATABASE " + cfg.DBName); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP DATABASE " + cfg.DBName) })
-	store, err := Open(cfg.FormatDSN(), testPepper)
+	store, err := Open(testdb.NewDatabase(t).FormatDSN(), testPepper)
 	if err != nil {
 		t.Fatal(err)
 	}

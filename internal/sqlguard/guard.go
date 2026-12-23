@@ -16,11 +16,12 @@ type Plan struct {
 	Action authz.Action
 	SQL    string
 	Kind   string
-	// ExplainedSQL is the validated SELECT used for sensitivity analysis.
-	ExplainedSQL string
-
-	statement sqlparser.Statement
+	// Statement is the validated AST: the inner SELECT for EXPLAIN, nil for SHOW INDEX.
+	Statement sqlparser.Statement
 }
+
+// KindExplain marks plans whose output describes execution, not table data.
+const KindExplain = "explain"
 
 var deniedFunctions = map[string]struct{}{
 	"benchmark": {}, "get_lock": {}, "load_file": {}, "master_pos_wait": {},
@@ -59,7 +60,7 @@ func inspectStatement(sqlText, databaseName string) (Plan, error) {
 		return Plan{}, errors.New("SQL parse failed")
 	}
 
-	plan := Plan{SQL: sqlText, statement: statement}
+	plan := Plan{SQL: sqlText, Statement: statement}
 	switch stmt := statement.(type) {
 	case sqlparser.SelectStatement:
 		if selectLimit(stmt) == nil {
@@ -172,7 +173,7 @@ func (plan Plan) ValidateReadLimits(rowLimit uint32, params []any) error {
 			}
 		}
 		return true, nil
-	}, plan.statement)
+	}, plan.Statement)
 }
 
 func validateLimit(limit *sqlparser.Limit, rowLimit uint32, params []any) error {

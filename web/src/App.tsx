@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api } from './api'
+import { Field } from './components/ui'
 import Workspace from './Workspace'
 import type { User } from './types'
 
@@ -47,8 +48,8 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
         <h2 id="login-title">数据库访问网关</h2>
         <p className="loginIntro">使用账号密码进入你的工作区。</p>
         <form className="form" onSubmit={submit}>
-          <label htmlFor="login-username">账号<input id="login-username" name="username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" autoFocus required /></label>
-          <label htmlFor="login-password">密码<input id="login-password" name="password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required /></label>
+          <Field id="login-username" label="账号" name="username" value={username} onChange={(value) => setUsername(value)} autoComplete="username" autoFocus required />
+          <Field id="login-password" label="密码" name="password" type="password" value={password} onChange={(value) => setPassword(value)} autoComplete="current-password" required />
           {error && <div className="loginError" role="alert">{error}</div>}
           <button className="button buttonPrimary buttonFull" type="submit" disabled={loading}>{loading ? '正在登录…' : '进入控制台'}</button>
         </form>

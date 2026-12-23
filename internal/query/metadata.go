@@ -93,16 +93,12 @@ func queryPolicy(plan sqlguard.Plan, rules []control.MaskRule, fields []masking.
 	if !masking.Active(rules) {
 		return "unconfigured", nil, nil, nil
 	}
-	if plan.Kind == "show_index" {
+	if plan.Statement == nil { // SHOW INDEX reads no table data.
 		return "complete", nil, nil, nil
 	}
-	text := plan.SQL
-	if plan.Kind == "explain" {
-		text = plan.ExplainedSQL
-	}
-	status, refs := masking.References(text, rules, fields)
-	outputRules, err := masking.Compile(text, rules, fields)
-	if plan.Kind == "explain" {
+	status, refs := masking.References(plan.Statement, rules, fields)
+	outputRules, err := masking.Compile(plan.Statement, rules, fields)
+	if plan.Kind == sqlguard.KindExplain {
 		// The output is an execution plan, not the SELECT's business columns.
 		outputRules = nil
 	}

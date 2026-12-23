@@ -91,7 +91,7 @@ func StartExecution(ctx context.Context, db *sql.DB, resource control.Resource, 
 		if err := killer.Connect(killCtx, config); err != nil {
 			return killOutcome{status: CancelFailed}, err
 		}
-		defer killer.Close()
+		defer func() { _ = killer.Close() }()
 		return killPoolConnection(killCtx, killer.SQLDB(), connectionID, serverUUID)
 	})
 }
@@ -104,7 +104,7 @@ func startExecution(ctx context.Context, db *sql.DB, labels []any, kill killFunc
 	var connectionID uint64
 	var serverUUID string
 	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID(), @@server_uuid").Scan(&connectionID, &serverUUID); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, err
 	}
 	if err := setExecutionTimeout(ctx, ctx, conn); err != nil {
@@ -251,12 +251,12 @@ func discardConnection(conn *sql.Conn) {
 	_ = conn.Close()
 }
 
-// remainingBudget returns the request's remaining time, capped at 10 seconds.
+// remainingBudget returns the request's remaining time, capped at the hard statement limit.
 func remainingBudget(budget context.Context) (time.Duration, error) {
 	if err := budget.Err(); err != nil {
 		return 0, err
 	}
-	remaining := 10 * time.Second
+	remaining := control.MaxStatementTimeoutMS * time.Millisecond
 	if deadline, ok := budget.Deadline(); ok {
 		left := time.Until(deadline)
 		if left < time.Millisecond {
@@ -304,7 +304,7 @@ func killPoolConnection(ctx context.Context, pool *sql.DB, connectionID uint64, 
 	if err != nil {
 		return killOutcome{status: CancelFailed}, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	return killConnection(ctx, conn, connectionID, serverUUID)
 }
 

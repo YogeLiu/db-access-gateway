@@ -1,8 +1,6 @@
 package api
 
 import (
-	"database/sql"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -88,12 +86,8 @@ func (h *UserHandler) tokenSecret(w http.ResponseWriter, r *http.Request, princi
 	w.Header().Set("Cache-Control", "no-store")
 	tokenID := r.PathValue("id")
 	sealed, err := h.store.TokenCiphertext(r.Context(), tokenID, principal.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 404, "not_found", "Token 不存在或已失效")
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal", "无法加载 Token")
+		writeStoreError(w, err, "Token 不存在或已失效", "无法加载 Token")
 		return
 	}
 	if len(sealed) == 0 {
@@ -110,12 +104,8 @@ func (h *UserHandler) tokenSecret(w http.ResponseWriter, r *http.Request, princi
 
 func (h *UserHandler) deleteToken(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	err := h.store.DeleteTokenForPrincipal(r.Context(), r.PathValue("id"), principal.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "not_found", "token not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "token deletion failed")
+		writeStoreError(w, err, "token not found", "token deletion failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

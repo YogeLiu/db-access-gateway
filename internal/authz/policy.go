@@ -65,24 +65,10 @@ func Evaluate(grants []control.Grant, requested Action) Decision {
 	return decision
 }
 
+// minOptional treats nil as unlimited.
 func minOptional(a, b *uint32) *uint32 {
-	if a == nil {
-		return clone(b)
+	if a == nil || (b != nil && *b < *a) {
+		return b
 	}
-	if b == nil {
-		return clone(a)
-	}
-	v := *a
-	if *b < v {
-		v = *b
-	}
-	return &v
-}
-
-func clone(value *uint32) *uint32 {
-	if value == nil {
-		return nil
-	}
-	v := *value
-	return &v
+	return a
 }

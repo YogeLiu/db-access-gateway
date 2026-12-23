@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,17 +11,15 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-
 	"github.com/yogel/db-access-gateway/internal/config"
 	"github.com/yogel/db-access-gateway/internal/control"
 	"github.com/yogel/db-access-gateway/internal/target"
+	"github.com/yogel/db-access-gateway/internal/testdb"
 )
 
 type client struct {
@@ -101,43 +98,24 @@ func (c *client) tool(name string, args map[string]any) (map[string]any, string)
 // server: console login, resources, grants, masking, MCP queries, cancellation
 // and audit. TEST_MYSQL_DSN needs CREATE/DROP DATABASE; never use production.
 func TestGatewayEndToEnd(t *testing.T) {
-	dsn := os.Getenv("TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("TEST_MYSQL_DSN not set")
-	}
-	dbConfig, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dbConfig.DBName = ""
-	admin, err := sql.Open("mysql", dbConfig.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = admin.Close() }()
+	dbConfig, targetConfig := testdb.NewDatabase(t), testdb.NewDatabase(t)
+	targetDB := targetConfig.DBName
+	admin := testdb.Open(t, targetConfig)
 	admin.SetMaxOpenConns(1)
-	suffix := time.Now().UnixNano()
-	controlDB, targetDB := fmt.Sprintf("gateway_control_%d", suffix), fmt.Sprintf("gateway_target_%d", suffix)
 	rows := make([]string, 0, 3000)
 	for i := 1; i <= 3000; i++ {
 		rows = append(rows, fmt.Sprintf("(%d,'138%08d','{\"phone\":\"13812345678\"}','2026-01-02 03:04:05')", i, i))
 	}
-	defer func() {
-		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + controlDB)
-		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + targetDB)
-	}()
 	for _, statement := range []string{
-		"CREATE DATABASE " + controlDB, "CREATE DATABASE " + targetDB,
-		"CREATE TABLE " + targetDB + ".users (id INT PRIMARY KEY, phone VARCHAR(20), profile TEXT, seen TIMESTAMP NULL, KEY idx_phone (phone))",
+		"CREATE TABLE users (id INT PRIMARY KEY, phone VARCHAR(20), profile TEXT, seen TIMESTAMP NULL, KEY idx_phone (phone))",
 		"SET time_zone='+00:00'",
-		"INSERT INTO " + targetDB + ".users VALUES " + strings.Join(rows, ","),
+		"INSERT INTO users VALUES " + strings.Join(rows, ","),
 	} {
 		if _, err := admin.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	dbConfig.DBName = controlDB
 	cfg := config.Config{TokenPepper: rand.Text() + rand.Text(), AdminToken: rand.Text(),
 		WebDir: t.TempDir(), TargetLocation: time.FixedZone("+08:00", 8*3600)}
 	store, err := control.Open(dbConfig.FormatDSN(), cfg.TokenPepper)
@@ -280,7 +258,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("write: %v %q", result, message)
 	}
 	var remaining int
-	if err := admin.QueryRow("SELECT COUNT(*) FROM " + targetDB + ".users").Scan(&remaining); err != nil || remaining != 2999 {
+	if err := admin.QueryRow("SELECT COUNT(*) FROM users").Scan(&remaining); err != nil || remaining != 2999 {
 		t.Fatalf("remaining=%d err=%v", remaining, err)
 	}
 

@@ -4,52 +4,25 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/yogel/db-access-gateway/internal/control"
+	"github.com/yogel/db-access-gateway/internal/testdb"
 )
 
 const heavyScanSQL = "SELECT COUNT(*) FROM information_schema.COLUMNS a, information_schema.COLUMNS b, information_schema.COLUMNS c WHERE a.ORDINAL_POSITION > 0"
 
 // Opt-in only: use a disposable MySQL instance, never a production DSN.
 func TestExecutionMySQLCancellation(t *testing.T) {
-	dsn := os.Getenv("TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("TEST_MYSQL_DSN is not set (disposable MySQL required)")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal("invalid test DSN")
-	}
-	if cfg.Net != "tcp" || cfg.Passwd == "" {
-		t.Fatal("test DSN must use tcp and a password")
-	}
-	host, port, err := net.SplitHostPort(cfg.Addr)
-	if err != nil {
-		t.Fatal("invalid test address")
-	}
-	portNo, err := strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		t.Fatal("invalid test port")
-	}
-	resource := control.Resource{Host: host, Port: uint16(portNo), DatabaseName: cfg.DBName, Username: cfg.User, Password: cfg.Passwd, TLSMode: "disabled"}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal("open fixture failed")
-	}
-	defer db.Close()
+	cfg := testdb.Config(t)
+	resource := testResource(t, cfg)
+	db := testdb.Open(t, cfg)
 	db.SetMaxOpenConns(1)
-	observer, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal("open observer failed")
-	}
-	defer observer.Close()
+	observer := testdb.Open(t, cfg)
 	for _, mode := range []string{"manual", "deadline", "parameterized", "server_timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			budget := 5 * time.Second
@@ -98,7 +71,7 @@ func TestExecutionMySQLCancellation(t *testing.T) {
 					if err == nil {
 						err = rows.Err()
 					}
-					rows.Close()
+					_ = rows.Close()
 				}
 				result <- err
 			}()
@@ -166,44 +139,17 @@ func TestExecutionMySQLCancellation(t *testing.T) {
 
 // Opt-in: creates and drops its own schema on a disposable MySQL.
 func TestExecutionMySQLWriteCancellation(t *testing.T) {
-	dsn := os.Getenv("TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("TEST_MYSQL_DSN is not set (disposable MySQL required)")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil || cfg.Net != "tcp" || cfg.Passwd == "" {
-		t.Fatal("test DSN must use tcp and a password")
-	}
-	admin, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = admin.Close() }()
-	cfg.DBName = fmt.Sprintf("gateway_lock_%d", time.Now().UnixNano())
-	defer func() { _, _ = admin.Exec("DROP DATABASE IF EXISTS " + cfg.DBName) }()
+	cfg := testdb.NewDatabase(t)
+	resource := testResource(t, cfg)
+	db, observer := testdb.Open(t, cfg), testdb.Open(t, cfg)
 	for _, statement := range []string{
-		"CREATE DATABASE " + cfg.DBName,
-		"CREATE TABLE " + cfg.DBName + ".lock_target (id INT PRIMARY KEY, v INT NOT NULL)",
-		"INSERT INTO " + cfg.DBName + ".lock_target VALUES (1, 0)",
+		"CREATE TABLE lock_target (id INT PRIMARY KEY, v INT NOT NULL)",
+		"INSERT INTO lock_target VALUES (1, 0)",
 	} {
-		if _, err := admin.Exec(statement); err != nil {
+		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	dsn = cfg.FormatDSN()
-	host, port, _ := net.SplitHostPort(cfg.Addr)
-	portNo, _ := strconv.ParseUint(port, 10, 16)
-	resource := control.Resource{Host: host, Port: uint16(portNo), DatabaseName: cfg.DBName, Username: cfg.User, Password: cfg.Passwd, TLSMode: "disabled"}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	observer, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = observer.Close() }()
 	readValue := func() int {
 		var v int
 		if err := observer.QueryRow("SELECT v FROM lock_target WHERE id=1").Scan(&v); err != nil {
@@ -303,6 +249,19 @@ func TestExecutionMySQLWriteCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testResource(t *testing.T, cfg *mysql.Config) control.Resource {
+	t.Helper()
+	host, port, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || cfg.Net != "tcp" || cfg.Passwd == "" {
+		t.Fatal("test DSN must use tcp and a password")
+	}
+	portNo, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		t.Fatal("invalid test port")
+	}
+	return control.Resource{Host: host, Port: uint16(portNo), DatabaseName: cfg.DBName, Username: cfg.User, Password: cfg.Passwd, TLSMode: "disabled"}
 }
 
 func waitThreadGone(t *testing.T, observer *sql.DB, id uint64, within time.Duration) {

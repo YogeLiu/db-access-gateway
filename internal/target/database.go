@@ -50,36 +50,7 @@ type MySQLDB struct {
 	pingTimeout time.Duration
 }
 
-func configureSQLConnectionPool(db *sql.DB) {
-	if db == nil {
-		return
-	}
-	db.SetMaxOpenConns(defaultSQLMaxOpenConns)
-	db.SetMaxIdleConns(defaultSQLMaxIdleConns)
-	db.SetConnMaxIdleTime(defaultSQLConnMaxIdleTime)
-	db.SetConnMaxLifetime(defaultSQLConnMaxLifetime)
-}
-
 func (m *MySQLDB) Connect(ctx context.Context, config ConnectionConfig) error {
-	if m == nil {
-		return errors.New("mysql adapter is nil")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	dialTimeout := config.DialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = 5 * time.Second
-	}
-	readTimeout := config.ReadTimeout
-	if readTimeout <= 0 {
-		readTimeout = 15 * time.Second
-	}
-	writeTimeout := config.WriteTimeout
-	if writeTimeout <= 0 {
-		writeTimeout = 15 * time.Second
-	}
-
 	driverConfig := mysql.NewConfig()
 	driverConfig.Net = "tcp"
 	driverConfig.Addr = net.JoinHostPort(config.Host, fmt.Sprintf("%d", config.Port))
@@ -89,9 +60,9 @@ func (m *MySQLDB) Connect(ctx context.Context, config ConnectionConfig) error {
 	driverConfig.MultiStatements = false
 	driverConfig.InterpolateParams = false
 	driverConfig.AllowAllFiles = false
-	driverConfig.Timeout = dialTimeout
-	driverConfig.ReadTimeout = readTimeout
-	driverConfig.WriteTimeout = writeTimeout
+	driverConfig.Timeout = config.DialTimeout
+	driverConfig.ReadTimeout = config.ReadTimeout
+	driverConfig.WriteTimeout = config.WriteTimeout
 	if err := driverConfig.Apply(mysql.Charset("utf8mb4", "utf8mb4_unicode_ci")); err != nil {
 		return errors.New("open target database failed")
 	}
@@ -122,45 +93,33 @@ func (m *MySQLDB) Connect(ctx context.Context, config ConnectionConfig) error {
 		return errors.New("open target database failed")
 	}
 	db := sql.OpenDB(connector)
-	configureSQLConnectionPool(db)
+	db.SetMaxOpenConns(defaultSQLMaxOpenConns)
+	db.SetMaxIdleConns(defaultSQLMaxIdleConns)
+	db.SetConnMaxIdleTime(defaultSQLConnMaxIdleTime)
+	db.SetConnMaxLifetime(defaultSQLConnMaxLifetime)
 
-	pingCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	pingCtx, cancel := context.WithTimeout(ctx, config.DialTimeout)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 		return errors.New("target database is unavailable")
 	}
 	m.conn = db
-	m.pingTimeout = dialTimeout
+	m.pingTimeout = config.DialTimeout
 	return nil
 }
 
 func (m *MySQLDB) Close() error {
-	if m == nil || m.conn == nil {
+	if m.conn == nil {
 		return nil
 	}
 	return m.conn.Close()
 }
 
 func (m *MySQLDB) Ping(ctx context.Context) error {
-	if m == nil || m.conn == nil {
-		return errors.New("connection is not open")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	timeout := m.pingTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	pingCtx, cancel := context.WithTimeout(ctx, m.pingTimeout)
 	defer cancel()
 	return m.conn.PingContext(pingCtx)
 }
 
-func (m *MySQLDB) SQLDB() *sql.DB {
-	if m == nil {
-		return nil
-	}
-	return m.conn
-}
+func (m *MySQLDB) SQLDB() *sql.DB { return m.conn }

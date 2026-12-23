@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/yogel/db-access-gateway/internal/sqlrows"
 )
 
 var ErrConflict = errors.New("version conflict")
@@ -76,24 +78,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-type scanner interface{ Scan(...any) error }
+type scanner = sqlrows.Scanner
 
-// queryAll returns an empty slice, never nil, so API lists encode as [].
 func queryAll[T any](ctx context.Context, db *sql.DB, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]T, 0)
-	for rows.Next() {
-		item, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return sqlrows.Collect(rows, scan)
 }
 
 // execOne reports sql.ErrNoRows when the statement matched nothing.

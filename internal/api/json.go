@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,4 +35,21 @@ func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int6
 		return false
 	}
 	return true
+}
+
+func respond(w http.ResponseWriter, value any, err error) {
+	if err != nil {
+		writeError(w, 500, "internal", "operation failed")
+		return
+	}
+	writeJSON(w, 200, value)
+}
+
+// writeStoreError maps a missing row to 404 and anything else to 500.
+func writeStoreError(w http.ResponseWriter, err error, notFound, failed string) {
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found", notFound)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", failed)
 }

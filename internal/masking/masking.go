@@ -3,55 +3,21 @@
 package masking
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/xwb1989/sqlparser"
-	"github.com/yogel/db-access-gateway/internal/control"
 	"strings"
+
+	"github.com/xwb1989/sqlparser"
+
+	"github.com/yogel/db-access-gateway/internal/control"
 )
 
-type Field struct {
-	Table     string `json:"table_name"`
-	Column    string `json:"column_name"`
-	Type      string `json:"data_type"`
-	TableType string `json:"table_type"`
-}
-
-type Queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func Schema(ctx context.Context, db Queryer, database string, table ...string) ([]Field, error) {
-	query := `SELECT c.TABLE_NAME,c.COLUMN_NAME,c.DATA_TYPE,t.TABLE_TYPE
- FROM information_schema.COLUMNS c JOIN information_schema.TABLES t
- ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
- WHERE c.TABLE_SCHEMA=?`
-	args := []any{database}
-	if len(table) > 0 {
-		query += " AND c.TABLE_NAME=?"
-		args = append(args, table[0])
-	}
-	rows, err := db.QueryContext(ctx, query+" ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Field, 0)
-	for rows.Next() {
-		var f Field
-		if err := rows.Scan(&f.Table, &f.Column, &f.Type, &f.TableType); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
+// Hidden replaces a value that is masked in full.
+const Hidden = "******"
 
 func Active(rules []control.MaskRule) bool {
 	for _, r := range rules {
-		if r.Mode != "plain" {
+		if r.Masks() {
 			return true
 		}
 	}
@@ -68,34 +34,33 @@ type compiler struct {
 	rules  []control.MaskRule
 }
 
+// Stored functions may read sensitive data internally, so only these built-ins
+// are accepted on masked resources.
+var allowedFunctions = map[string]struct{}{
+	"count": {}, "sum": {}, "avg": {}, "min": {}, "max": {}, "group_concat": {},
+	"concat": {}, "concat_ws": {}, "left": {}, "right": {}, "substring": {}, "substr": {},
+	"length": {}, "char_length": {}, "lower": {}, "upper": {}, "trim": {}, "replace": {}, "hex": {},
+	"coalesce": {}, "ifnull": {}, "nullif": {}, "if": {}, "round": {}, "abs": {},
+	"date": {}, "year": {}, "month": {}, "day": {}, "now": {},
+}
+
 // Compile resolves output positions without changing the SQL sent to MySQL.
-func Compile(text string, rules []control.MaskRule, fields []Field) ([]control.MaskRule, error) {
+func Compile(stmt sqlparser.Statement, rules []control.MaskRule, fields []Field) ([]control.MaskRule, error) {
 	if !Active(rules) {
 		return nil, nil
 	}
 	for _, r := range rules {
-		if r.Mode != "plain" && r.Mode != "partial" && r.Mode != "full" && r.Mode != "name" && r.Mode != "content" {
+		if r.Validate() != nil {
 			return nil, errors.New("invalid masking policy")
 		}
-		for _, n := range []*int{r.KeepPrefix, r.KeepSuffix} {
-			if n != nil && (*n < 0 || *n > 64) {
-				return nil, errors.New("invalid masking policy")
-			}
-		}
-	}
-	stmt, err := sqlparser.Parse(text)
-	if err != nil {
-		return nil, err
 	}
 	selectStmt, ok := stmt.(sqlparser.SelectStatement)
 	if !ok {
 		return nil, errors.New("masked resources only support read queries")
 	}
-	// Stored functions may read sensitive data internally.
-	err = sqlparser.Walk(func(node sqlparser.SQLNode) (bool, error) {
+	err := sqlparser.Walk(func(node sqlparser.SQLNode) (bool, error) {
 		if f, ok := node.(*sqlparser.FuncExpr); ok {
-			allowed := " count sum avg min max concat concat_ws left right substring substr length char_length lower upper trim coalesce ifnull nullif if round abs date year month day now group_concat replace hex "
-			if !f.Qualifier.IsEmpty() || !strings.Contains(allowed, " "+strings.ToLower(f.Name.String())+" ") {
+			if _, allowed := allowedFunctions[f.Name.Lowered()]; !allowed || !f.Qualifier.IsEmpty() {
 				return false, errors.New("function is unavailable on masked resources")
 			}
 		}
@@ -119,25 +84,29 @@ func Compile(text string, rules []control.MaskRule, fields []Field) ([]control.M
 // Combining different policies hides the entire result rather than exposing
 // characters that another contributing column's policy would hide.
 func combine(a, b control.MaskRule) control.MaskRule {
-	if a.Mode == "" || a.Mode == "plain" {
+	switch {
+	case unmasked(a):
 		return b
-	}
-	if b.Mode == "" || b.Mode == "plain" {
+	case unmasked(b):
+		return a
+	case a.Mode != b.Mode:
+		return control.MaskRule{Mode: control.MaskFull}
+	case a.Mode == control.MaskName || a.Mode == control.MaskContent:
+		return a // These modes ignore the keep lengths.
+	case keep(a.KeepPrefix) == keep(b.KeepPrefix) && keep(a.KeepSuffix) == keep(b.KeepSuffix):
 		return a
 	}
-	prefix := func(p *int) int {
-		if p == nil {
-			return 1
-		}
-		return *p
+	return control.MaskRule{Mode: control.MaskFull}
+}
+
+// unmasked also covers the zero rule of a column that has no rule at all.
+func unmasked(r control.MaskRule) bool { return r.Mode == "" || !r.Masks() }
+
+func keep(n *int) int {
+	if n == nil {
+		return 1
 	}
-	if (a.Mode == "name" || a.Mode == "content") && a.Mode == b.Mode {
-		return a
-	}
-	if a.Mode == b.Mode && prefix(a.KeepPrefix) == prefix(b.KeepPrefix) && prefix(a.KeepSuffix) == prefix(b.KeepSuffix) {
-		return a
-	}
-	return control.MaskRule{Mode: "full"}
+	return *n
 }
 
 func (c compiler) tableOutputs(expr sqlparser.TableExpr, outer []output) ([]output, error) {
@@ -147,26 +116,18 @@ func (c compiler) tableOutputs(expr sqlparser.TableExpr, outer []output) ([]outp
 		switch src := t.Expr.(type) {
 		case sqlparser.TableName:
 			name := src.Name.String()
-			if strings.EqualFold(name, "dual") {
-				break
+			fields, err := tableFields(c.fields, name)
+			if err != nil {
+				return nil, err
 			}
-			for _, f := range c.fields {
-				if f.Table != name {
-					continue
-				}
-				if f.TableType != "BASE TABLE" {
-					return nil, errors.New("views are unavailable on masked resources")
-				}
+			for _, f := range fields {
 				col := output{name: f.Column, source: name}
 				for _, r := range c.rules {
-					if r.TableName == name && strings.EqualFold(r.ColumnName, f.Column) {
+					if r.Matches(name, f.Column) {
 						col.rule = r
 					}
 				}
 				cols = append(cols, col)
-			}
-			if len(cols) == 0 {
-				return nil, errors.New("masking requires a known base table")
 			}
 		case *sqlparser.Subquery:
 			var err error
@@ -249,9 +210,9 @@ func (c compiler) exprRule(expr sqlparser.Expr, scope, outer []output) (control.
 	}, expr)
 	// Content recognition is safe only on the original column value. Any
 	// transformation may slice or encode the sensitive text before it is seen.
-	if rule.Mode == "content" {
+	if rule.Mode == control.MaskContent {
 		if _, directColumn := expr.(*sqlparser.ColName); !directColumn {
-			rule = control.MaskRule{Mode: "full"}
+			rule = control.MaskRule{Mode: control.MaskFull}
 		}
 	}
 	return rule, err
@@ -304,15 +265,7 @@ func (c compiler) selectOutputs(stmt sqlparser.SelectStatement, outer []output) 
 				if err != nil {
 					return nil, err
 				}
-				name := e.As.String()
-				if name == "" {
-					if col, ok := e.Expr.(*sqlparser.ColName); ok {
-						name = col.Name.String()
-					} else {
-						name = sqlparser.String(e.Expr)
-					}
-				}
-				cols = append(cols, output{name: name, rule: rule})
+				cols = append(cols, output{name: outputName(e), rule: rule})
 			default:
 				return nil, errors.New("unsupported output expression")
 			}
@@ -324,33 +277,26 @@ func (c compiler) selectOutputs(stmt sqlparser.SelectStatement, outer []output) 
 
 // Apply masks one returned value. Partial masking counts Unicode characters.
 func Apply(value any, rule control.MaskRule) any {
-	if value == nil || rule.Mode == "" || rule.Mode == "plain" {
+	if value == nil || unmasked(rule) {
 		return value
 	}
-	if rule.Mode == "full" || rule.Mode == "content" {
-		return "******"
+	if rule.Mode == control.MaskFull || rule.Mode == control.MaskContent {
+		return Hidden
 	}
-	if rule.Mode == "name" {
-		chars := []rune(fmt.Sprint(value))
+	chars := []rune(fmt.Sprint(value))
+	if rule.Mode == control.MaskName {
 		// 姓名按字符数选择规则：两字留末字，三字及以上留首尾。
-		if len(chars) < 2 {
-			return "******"
-		}
-		if len(chars) == 2 {
+		switch len(chars) {
+		case 0, 1:
+			return Hidden
+		case 2:
 			return "*" + string(chars[1])
 		}
 		return string(chars[0]) + "*" + string(chars[len(chars)-1])
 	}
-	prefix, suffix := 1, 1
-	if rule.KeepPrefix != nil {
-		prefix = *rule.KeepPrefix
-	}
-	if rule.KeepSuffix != nil {
-		suffix = *rule.KeepSuffix
-	}
-	chars := []rune(fmt.Sprint(value))
+	prefix, suffix := keep(rule.KeepPrefix), keep(rule.KeepSuffix)
 	if len(chars) <= prefix+suffix {
-		return "******"
+		return Hidden
 	}
 	return string(chars[:prefix]) + "****" + string(chars[len(chars)-suffix:])
 }

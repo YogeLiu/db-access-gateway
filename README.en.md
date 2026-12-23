@@ -291,7 +291,9 @@ internal/sqlguard/  MySQL AST safety checks
 internal/query/     authorization, execution, re-checks, and audit
 internal/target/    target pools and secret-reference resolution
 internal/control/   control-plane models, migrations, and storage
-internal/masking/   field masking rules and SQL rewriting
+internal/masking/   field masking rules and SQL column lineage
+internal/sqlrows/   query result collection
+internal/testdb/    test MySQL schemas and scripted connections
 web/                React administration console
 docs/               security, research, and verification notes
 ```

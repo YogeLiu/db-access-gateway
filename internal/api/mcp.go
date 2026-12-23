@@ -121,68 +121,62 @@ type describeResult struct {
 func (h *MCPHandler) newServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "db-access-gateway", Version: "0.1.0"}, nil)
 	server.AddReceivingMiddleware(logMCPMethod, h.cancelOnDisconnect)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_databases", Description: "List only the database resources granted to the authenticated user. Credentials and physical hosts are never returned."}, h.listResources)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_tables", Description: "List tables and views for one granted database resource. Requires schema_read or a higher action."}, h.listTables)
-	mcp.AddTool(server, &mcp.Tool{Name: "describe_table", Description: "Describe columns and index key parts for one table on a granted database resource. Index parts are ordered by name and seq_in_index, including uniqueness, prefix length, and type. Read this before writing SQL for an unfamiliar table. Requires schema_read or a higher action."}, h.describeTable)
-	mcp.AddTool(server, &mcp.Tool{Name: "query_sql", Description: "Execute one MySQL SELECT, INSERT, UPDATE, DELETE, SHOW INDEX FROM table, or EXPLAIN SELECT. SHOW INDEX requires schema_read and no LIMIT. EXPLAIN requires query_read; only TRADITIONAL format is supported, never ANALYZE. SELECT (also inside EXPLAIN) requires query_read and an explicit LIMIT; OFFSET is optional. Table-reading SELECTs, including subqueries and UNION branches, require WHERE. SELECT LIMIT and each IN/NOT IN list must not exceed the effective resource/grant row cap. LIMIT placeholders must use int parameters. DML requires query_write. DDL, other SHOW commands, multiple statements, cross-database access, locking SELECT, comments, dangerous functions, UPDATE/DELETE without WHERE are rejected."}, h.querySQL)
+	mcp.AddTool(server, &mcp.Tool{Name: "list_databases", Description: "List only the database resources granted to the authenticated user. Credentials and physical hosts are never returned."}, authenticated(h.listResources))
+	mcp.AddTool(server, &mcp.Tool{Name: "list_tables", Description: "List tables and views for one granted database resource. Requires schema_read or a higher action."}, authenticated(h.listTables))
+	mcp.AddTool(server, &mcp.Tool{Name: "describe_table", Description: "Describe columns and index key parts for one table on a granted database resource. Index parts are ordered by name and seq_in_index, including uniqueness, prefix length, and type. Read this before writing SQL for an unfamiliar table. Requires schema_read or a higher action."}, authenticated(h.describeTable))
+	mcp.AddTool(server, &mcp.Tool{Name: "query_sql", Description: "Execute one MySQL SELECT, INSERT, UPDATE, DELETE, SHOW INDEX FROM table, or EXPLAIN SELECT. SHOW INDEX requires schema_read and no LIMIT. EXPLAIN requires query_read; only TRADITIONAL format is supported, never ANALYZE. SELECT (also inside EXPLAIN) requires query_read and an explicit LIMIT; OFFSET is optional. Table-reading SELECTs, including subqueries and UNION branches, require WHERE. SELECT LIMIT and each IN/NOT IN list must not exceed the effective resource/grant row cap. LIMIT placeholders must use int parameters. DML requires query_write. DDL, other SHOW commands, multiple statements, cross-database access, locking SELECT, comments, dangerous functions, UPDATE/DELETE without WHERE are rejected."}, authenticated(h.querySQL))
 	return server
 }
 
-func (h *MCPHandler) listResources(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, listResourcesResult, error) {
-	p, err := principalFrom(ctx)
-	if err != nil {
-		return toolError("unauthorized"), listResourcesResult{}, nil
+// authenticated adapts a use case to an MCP tool. Failures become tool errors,
+// so the client sees the message instead of a protocol error.
+func authenticated[In, Out any](call func(context.Context, control.Principal, In) (Out, error)) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		principal, err := principalFrom(ctx)
+		if err != nil {
+			return toolError("unauthorized"), zero, nil
+		}
+		out, err := call(ctx, principal, args)
+		if err != nil {
+			return toolError(safeMessage(err)), zero, nil
+		}
+		return &mcp.CallToolResult{}, out, nil
 	}
+}
+
+func (h *MCPHandler) listResources(ctx context.Context, p control.Principal, _ noArgs) (listResourcesResult, error) {
 	items, err := h.service.VisibleResources(ctx, p)
 	if err != nil {
-		return toolError("failed to load resources"), listResourcesResult{}, nil
+		return listResourcesResult{}, errors.New("failed to load resources")
 	}
 	out := listResourcesResult{Resources: make([]resourceView, 0, len(items))}
 	for _, item := range items {
 		out.Resources = append(out.Resources, resourceView{Key: item.ResourceKey, Name: item.DisplayName, Database: item.DatabaseName})
 	}
-	return &mcp.CallToolResult{}, out, nil
+	return out, nil
 }
-func (h *MCPHandler) listTables(ctx context.Context, _ *mcp.CallToolRequest, args resourceArgs) (*mcp.CallToolResult, tablesResult, error) {
-	p, err := principalFrom(ctx)
-	if err != nil {
-		return toolError("unauthorized"), tablesResult{}, nil
-	}
+
+func (h *MCPHandler) listTables(ctx context.Context, p control.Principal, args resourceArgs) (tablesResult, error) {
 	items, err := h.service.ListTables(ctx, p, args.ResourceKey)
-	if err != nil {
-		return toolError(safeMessage(err)), tablesResult{}, nil
-	}
-	return &mcp.CallToolResult{}, tablesResult{ResourceKey: args.ResourceKey, Tables: items}, nil
+	return tablesResult{ResourceKey: args.ResourceKey, Tables: items}, err
 }
-func (h *MCPHandler) describeTable(ctx context.Context, _ *mcp.CallToolRequest, args tableArgs) (*mcp.CallToolResult, describeResult, error) {
-	p, err := principalFrom(ctx)
-	if err != nil {
-		return toolError("unauthorized"), describeResult{}, nil
-	}
-	items, err := h.service.DescribeTable(ctx, p, args.ResourceKey, args.Table)
-	if err != nil {
-		return toolError(safeMessage(err)), describeResult{}, nil
-	}
-	return &mcp.CallToolResult{}, describeResult{ResourceKey: args.ResourceKey, Table: args.Table, Columns: items.Columns, Indexes: items.Indexes}, nil
+
+func (h *MCPHandler) describeTable(ctx context.Context, p control.Principal, args tableArgs) (describeResult, error) {
+	table, err := h.service.DescribeTable(ctx, p, args.ResourceKey, args.Table)
+	return describeResult{ResourceKey: args.ResourceKey, Table: args.Table, Columns: table.Columns, Indexes: table.Indexes}, err
 }
-func (h *MCPHandler) querySQL(ctx context.Context, _ *mcp.CallToolRequest, args queryArgs) (*mcp.CallToolResult, queryservice.Result, error) {
-	p, err := principalFrom(ctx)
-	if err != nil {
-		return toolError("unauthorized"), queryservice.Result{}, nil
-	}
+
+func (h *MCPHandler) querySQL(ctx context.Context, p control.Principal, args queryArgs) (queryservice.Result, error) {
 	params := make([]any, 0, len(args.Params))
 	for _, param := range args.Params {
 		value, err := decodeParam(param)
 		if err != nil {
-			return toolError(err.Error()), queryservice.Result{}, nil
+			return queryservice.Result{}, err
 		}
 		params = append(params, value)
 	}
-	result, err := h.service.Execute(ctx, p, args.ResourceKey, args.SQL, params, args.MaxRows, args.Reason)
-	if err != nil {
-		return toolError(safeMessage(err)), queryservice.Result{}, nil
-	}
-	return &mcp.CallToolResult{}, result, nil
+	return h.service.Execute(ctx, p, args.ResourceKey, args.SQL, params, args.MaxRows, args.Reason)
 }
 
 func decodeParam(param queryParam) (any, error) {
@@ -205,9 +199,6 @@ func toolError(message string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 }
 func safeMessage(err error) string {
-	if err == nil {
-		return ""
-	}
 	message := strings.TrimSpace(err.Error())
 	if json.Valid([]byte(message)) {
 		return "request failed"

@@ -2,63 +2,31 @@ package control
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/yogel/db-access-gateway/internal/testdb"
 )
 
-type auditConnector struct {
-	query func(context.Context, string, []driver.NamedValue) (driver.Rows, error)
-}
+var auditColumns = strings.Split("id,request_id,principal_id,username,resource_id,resource_key,tool,action,sql_fingerprint,sql_text,reason,outcome,row_count,duration_ms,error_code,created_at,sensitivity_status,sensitive_columns,truncated,truncation_reason", ",")
 
-func (c auditConnector) Connect(context.Context) (driver.Conn, error) { return auditConn{c}, nil }
-func (c auditConnector) Driver() driver.Driver                        { return auditDriver{} }
-
-type auditDriver struct{}
-
-func (auditDriver) Open(string) (driver.Conn, error) { return nil, errors.New("use connector") }
-
-type auditConn struct{ auditConnector }
-
-func (auditConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected prepare") }
-func (auditConn) Close() error                        { return nil }
-func (auditConn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
-func (c auditConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
-	return c.query(ctx, q, args)
-}
-
-type auditRows struct {
-	ids []int64
-	err error
-}
-
-func (r *auditRows) Columns() []string {
-	return strings.Split("id,request_id,principal_id,username,resource_id,resource_key,tool,action,sql_fingerprint,sql_text,reason,outcome,row_count,duration_ms,error_code,created_at,sensitivity_status,sensitive_columns,truncated,truncation_reason", ",")
-}
-func (r *auditRows) Close() error { return nil }
-func (r *auditRows) Next(dest []driver.Value) error {
-	if len(r.ids) == 0 {
-		if r.err != nil {
-			return r.err
-		}
-		return io.EOF
+func auditRows(err error, ids ...int64) *testdb.Rows {
+	rows := &testdb.Rows{Names: auditColumns, Err: err}
+	for _, id := range ids {
+		rows.Values = append(rows.Values, []driver.Value{id, "request", nil, nil, nil, nil, "query_sql", nil, nil, nil, nil, "SUCCEEDED", nil, nil, nil, time.Now(), "unknown", "[]", false, ""})
 	}
-	id := r.ids[0]
-	r.ids = r.ids[1:]
-	copy(dest, []driver.Value{id, "request", nil, nil, nil, nil, "query_sql", nil, nil, nil, nil, "SUCCEEDED", nil, nil, nil, time.Now(), "unknown", "[]", false, ""})
-	return nil
+	return rows
 }
 
 func TestListAuditsAvoidsWholeHistoryAggregation(t *testing.T) {
 	calls := 0
-	db := sql.OpenDB(auditConnector{query: func(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	db := testdb.Scripted(t, func(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 		calls++
 		upper := strings.ToUpper(q)
 		for _, forbidden := range []string{"COUNT(", "GROUP BY", "OFFSET"} {
@@ -78,9 +46,8 @@ func TestListAuditsAvoidsWholeHistoryAggregation(t *testing.T) {
 		if len(args) != 1 || args[0].Value != int64(21) {
 			t.Errorf("first page must only fetch page_size+1: %v", args)
 		}
-		return &auditRows{}, nil
-	}})
-	defer db.Close()
+		return auditRows(nil), nil
+	})
 	page, err := (&Store{db: db}).ListAudits(context.Background(), 0, 20)
 	if err != nil {
 		t.Fatal(err)
@@ -102,13 +69,12 @@ func TestListAuditsCursorAndLookahead(t *testing.T) {
 		{"empty last page", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := sql.OpenDB(auditConnector{query: func(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+			db := testdb.Scripted(t, func(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 				if !strings.Contains(q, "a.id < ? AND NOT EXISTS") || len(args) != 2 || args[0].Value != int64(9007199254740996) || args[1].Value != int64(3) {
 					t.Fatalf("cursor must be an indexed exclusive bound: %s %v", q, args)
 				}
-				return &auditRows{ids: tc.ids}, nil
-			}})
-			defer db.Close()
+				return auditRows(nil, tc.ids...), nil
+			})
 			page, err := (&Store{db: db}).ListAudits(context.Background(), 9007199254740996, 2)
 			if err != nil {
 				t.Fatal(err)
@@ -128,11 +94,10 @@ func TestListAuditsCursorAndLookahead(t *testing.T) {
 
 func TestListAuditsTimeout(t *testing.T) {
 	t.Run("caller deadline", func(t *testing.T) {
-		db := sql.OpenDB(auditConnector{query: func(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+		db := testdb.Scripted(t, func(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
-		}})
-		defer db.Close()
+		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 		defer cancel()
 		if _, err := (&Store{db: db}).ListAudits(ctx, 0, 20); !errors.Is(err, context.DeadlineExceeded) {
@@ -141,14 +106,13 @@ func TestListAuditsTimeout(t *testing.T) {
 	})
 	for _, readingRows := range []bool{false, true} {
 		t.Run(fmt.Sprintf("server budget readingRows=%v", readingRows), func(t *testing.T) {
-			db := sql.OpenDB(auditConnector{query: func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+			db := testdb.Scripted(t, func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
 				err := &mysql.MySQLError{Number: 3024, Message: "maximum statement execution time exceeded"}
 				if readingRows {
-					return &auditRows{ids: []int64{2}, err: err}, nil
+					return auditRows(err, 2), nil
 				}
 				return nil, err
-			}})
-			defer db.Close()
+			})
 			page, err := (&Store{db: db}).ListAudits(context.Background(), 0, 20)
 			if !errors.Is(err, context.DeadlineExceeded) || len(page.Items) != 0 {
 				t.Fatalf("timeout must discard partial results: %+v, %v", page, err)

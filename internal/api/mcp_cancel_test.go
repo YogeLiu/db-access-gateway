@@ -53,14 +53,14 @@ func TestMCPToolCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := res.Header.Get("Mcp-Session-Id")
-			io.Copy(io.Discard, res.Body)
-			res.Body.Close()
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
 			res, err = post(context.Background(), `{"jsonrpc":"2.0","method":"notifications/initialized"}`, session)
 			if err != nil {
 				t.Fatal(err)
 			}
-			io.Copy(io.Discard, res.Body)
-			res.Body.Close()
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			finished := make(chan struct{})
@@ -69,8 +69,8 @@ func TestMCPToolCancellation(t *testing.T) {
 				res, err := post(ctx, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"block","arguments":{}}}`, session)
 				if err == nil {
 					var body any
-					json.NewDecoder(res.Body).Decode(&body)
-					res.Body.Close()
+					_ = json.NewDecoder(res.Body).Decode(&body)
+					_ = res.Body.Close()
 				}
 			}()
 			select {
@@ -85,8 +85,8 @@ func TestMCPToolCancellation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				io.Copy(io.Discard, res.Body)
-				res.Body.Close()
+				_, _ = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
 			}
 			select {
 			case <-stopped:

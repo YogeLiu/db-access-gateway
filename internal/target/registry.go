@@ -33,7 +33,6 @@ type cachedDatabase struct {
 	inst       database
 	lastPing   time.Time
 	resourceID string
-	version    uint64
 }
 
 type Registry struct {
@@ -103,9 +102,6 @@ func getCacheKey(config ConnectionConfig) string {
 }
 
 func (r *Registry) getDatabase(ctx context.Context, config ConnectionConfig) (database, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -218,7 +214,7 @@ func (r *Registry) connectAndCache(ctx context.Context, config ConnectionConfig,
 		_ = instance.Close()
 		return existing.inst, nil
 	}
-	r.cache[key] = cachedDatabase{inst: instance, lastPing: time.Now(), resourceID: config.ResourceID, version: config.Version}
+	r.cache[key] = cachedDatabase{inst: instance, lastPing: time.Now(), resourceID: config.ResourceID}
 	r.mu.Unlock()
 	return instance, nil
 }

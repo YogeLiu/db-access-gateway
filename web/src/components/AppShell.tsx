@@ -148,5 +148,3 @@ export function AppShell({
     </div>
   )
 }
-
-export { pageDetails }

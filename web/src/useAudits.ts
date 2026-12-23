@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from './api'
+import { api, startRequest } from './api'
 import type { AuditPage } from './types'
 
 const emptyPage: AuditPage = { items: [], page_size: 20, next_cursor: '' }
@@ -20,15 +20,14 @@ export function useAudits(enabled: boolean, overview: boolean) {
       setError('')
       return
     }
-    const controller = new AbortController()
     setLoading(true)
     setError('')
     setData(emptyPage)
-    void api<AuditPage>(`/api/v1/admin/audits?page_size=20&cursor=${cursor}`, { signal: controller.signal })
-      .then((page) => { if (!controller.signal.aborted) setData(page) })
-      .catch((cause: Error) => { if (!controller.signal.aborted) setError(cause.message) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
+    return startRequest((signal) => api<AuditPage>(`/api/v1/admin/audits?page_size=20&cursor=${cursor}`, { signal }), {
+      data: setData,
+      error: setError,
+      settled: () => setLoading(false),
+    })
   }, [enabled, cursor, revision])
 
   function refresh() {

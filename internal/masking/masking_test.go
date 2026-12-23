@@ -1,9 +1,47 @@
 package masking
 
 import (
-	"github.com/yogel/db-access-gateway/internal/control"
 	"testing"
+
+	"github.com/xwb1989/sqlparser"
+
+	"github.com/yogel/db-access-gateway/internal/control"
 )
+
+func parse(t *testing.T, text string) sqlparser.Statement {
+	t.Helper()
+	stmt, err := sqlparser.Parse(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stmt
+}
+
+func TestInvalidRuleIsRejected(t *testing.T) {
+	fields := []Field{{Table: "people", Column: "phone", TableType: "BASE TABLE"}}
+	negative := -1
+	for _, rule := range []control.MaskRule{{Mode: ""}, {Mode: "unknown"}, {Mode: "partial", KeepPrefix: &negative}} {
+		if _, err := Compile(parse(t, "select phone from people"), []control.MaskRule{rule}, fields); err == nil {
+			t.Fatalf("invalid rule ignored: %+v", rule)
+		}
+	}
+}
+
+func TestReferencedTables(t *testing.T) {
+	stmt := parse(t, "select u.id from users u join orders o on u.id=o.user_id where exists (select 1 from items) union select id from archive")
+	got := map[string]bool{}
+	for _, name := range ReferencedTables(stmt) {
+		got[name] = true
+	}
+	for _, want := range []string{"users", "orders", "items", "archive"} {
+		if !got[want] {
+			t.Errorf("missing %s: %v", want, got)
+		}
+	}
+	if names := ReferencedTables(nil); len(names) != 0 {
+		t.Fatalf("SHOW INDEX plan: %v", names)
+	}
+}
 
 func TestCompile(t *testing.T) {
 	fields := []Field{{Table: "people", Column: "id", TableType: "BASE TABLE"}, {Table: "people", Column: "phone", TableType: "BASE TABLE"}, {Table: "other", Column: "phone", TableType: "BASE TABLE"}}
@@ -25,7 +63,7 @@ func TestCompile(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.sql, func(t *testing.T) {
-			got, err := Compile(tc.sql, rules, fields)
+			got, err := Compile(parse(t, tc.sql), rules, fields)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -40,7 +78,7 @@ func TestCompile(t *testing.T) {
 		})
 	}
 	for _, sql := range []string{"select * from unknown_view", "select steal(phone) from people", "update people set phone='x' where id=1", "select other.steal(phone) from people", "select missing from people"} {
-		if _, err := Compile(sql, rules, fields); err == nil {
+		if _, err := Compile(parse(t, sql), rules, fields); err == nil {
 			t.Fatalf("unsafe query accepted: %s", sql)
 		}
 	}

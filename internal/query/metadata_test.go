@@ -2,10 +2,8 @@ package query
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -13,49 +11,8 @@ import (
 	"github.com/yogel/db-access-gateway/internal/control"
 	"github.com/yogel/db-access-gateway/internal/masking"
 	"github.com/yogel/db-access-gateway/internal/sqlguard"
+	"github.com/yogel/db-access-gateway/internal/testdb"
 )
-
-type metadataConnector struct {
-	query func(string) (driver.Rows, error)
-}
-
-func (c metadataConnector) Connect(context.Context) (driver.Conn, error) { return metadataConn{c}, nil }
-func (c metadataConnector) Driver() driver.Driver                        { return metadataDriver{} }
-
-type metadataDriver struct{}
-
-func (metadataDriver) Open(string) (driver.Conn, error) { return nil, errors.New("use connector") }
-
-type metadataConn struct{ metadataConnector }
-
-func (metadataConn) Prepare(string) (driver.Stmt, error) {
-	return nil, errors.New("unexpected prepare")
-}
-func (metadataConn) Close() error              { return nil }
-func (metadataConn) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
-func (c metadataConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
-	return c.query(q)
-}
-
-type metadataRows struct {
-	columns []string
-	values  [][]driver.Value
-	err     error
-}
-
-func (r *metadataRows) Columns() []string { return r.columns }
-func (r *metadataRows) Close() error      { return nil }
-func (r *metadataRows) Next(dest []driver.Value) error {
-	if len(r.values) == 0 {
-		if r.err != nil {
-			return r.err
-		}
-		return io.EOF
-	}
-	copy(dest, r.values[0])
-	r.values = r.values[1:]
-	return nil
-}
 
 func TestReadIndexes(t *testing.T) {
 	for _, modern := range []bool{false, true} {
@@ -73,16 +30,11 @@ func TestReadIndexes(t *testing.T) {
 				}
 				values = append(values, []driver.Value{"order", int64(1), "idx_expression", int64(1), nil, "A", nil, nil, nil, "", "BTREE", "", "", "NO", "lower(`name`)"})
 			}
-			db := sql.OpenDB(metadataConnector{query: func(q string) (driver.Rows, error) {
+			db := testdb.Scripted(t, func(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
 				if q != "SHOW INDEX FROM `app`.`a``b`" {
 					t.Fatalf("unsafe or incorrect table quoting: %s", q)
 				}
-				return &metadataRows{columns: columns, values: values}, nil
-			}})
-			t.Cleanup(func() {
-				if err := db.Close(); err != nil {
-					t.Errorf("close test database: %v", err)
-				}
+				return &testdb.Rows{Names: columns, Values: values}, nil
 			})
 			indexes, err := readIndexes(context.Background(), db, "app", "a`b")
 			if err != nil {
@@ -106,20 +58,15 @@ func TestReadIndexes(t *testing.T) {
 func TestReadIndexesEmptyAndFailure(t *testing.T) {
 	for _, failure := range []string{"", "query", "rows"} {
 		t.Run(failure, func(t *testing.T) {
-			db := sql.OpenDB(metadataConnector{query: func(string) (driver.Rows, error) {
+			db := testdb.Scripted(t, func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
 				if failure == "query" {
 					return nil, errors.New("private target error")
 				}
-				rows := &metadataRows{columns: []string{"Key_name"}}
+				rows := &testdb.Rows{Names: []string{"Key_name"}}
 				if failure == "rows" {
-					rows.err = errors.New("rows failed")
+					rows.Err = errors.New("rows failed")
 				}
 				return rows, nil
-			}})
-			t.Cleanup(func() {
-				if err := db.Close(); err != nil {
-					t.Errorf("close test database: %v", err)
-				}
 			})
 			indexes, err := readIndexes(context.Background(), db, "app", "users")
 			if failure == "" && (err != nil || indexes == nil || len(indexes) != 0) {

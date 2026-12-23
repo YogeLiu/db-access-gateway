@@ -33,7 +33,7 @@ func TestSensitiveReferences(t *testing.T) {
 		{"insert into users (id,phone) values (1,'x')", []string{"users.phone:insert"}, "complete"},
 	} {
 		t.Run(tc.sql, func(t *testing.T) {
-			status, refs := References(tc.sql, rules, fields)
+			status, refs := References(parse(t, tc.sql), rules, fields)
 			if status != tc.status {
 				t.Fatalf("status=%s, refs=%+v", status, refs)
 			}
@@ -51,7 +51,7 @@ func TestSensitiveReferences(t *testing.T) {
 			}
 		})
 	}
-	status, refs := References("select phone from users", nil, nil)
+	status, refs := References(parse(t, "select phone from users"), nil, nil)
 	if status != "unconfigured" || len(refs) != 0 {
 		t.Fatalf("unconfigured=%s %+v", status, refs)
 	}

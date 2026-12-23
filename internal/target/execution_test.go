@@ -78,7 +78,7 @@ func (c *executionConn) ExecContext(ctx context.Context, q string, _ []driver.Na
 		return nil, c.c.setupErr
 	}
 	var ms int64
-	fmt.Sscanf(q, "SET SESSION max_execution_time = %d", &ms)
+	_, _ = fmt.Sscanf(q, "SET SESSION max_execution_time = %d", &ms)
 	c.c.timeoutMS.Store(ms)
 	c.c.limit.Store(true)
 	return driver.RowsAffected(0), nil
@@ -133,7 +133,7 @@ func TestExecutionCancellation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			fixture := &executionConnector{started: make(chan struct{}), killed: make(chan struct{})}
 			db := sql.OpenDB(fixture)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			// A saturated pool cannot prevent the independent cancellation callback.
 			db.SetMaxOpenConns(1)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -196,7 +196,7 @@ func TestExecutionCancellation(t *testing.T) {
 func TestExecutionSuccessDoesNotKillReusedConnection(t *testing.T) {
 	fixture := &executionConnector{started: make(chan struct{}), killed: make(chan struct{})}
 	db := sql.OpenDB(fixture)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	var kills atomic.Int32
 	e, err := startExecution(ctx, db, nil, func(context.Context, uint64, string) (killOutcome, error) {
@@ -210,14 +210,14 @@ func TestExecutionSuccessDoesNotKillReusedConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows.Close()
+	_ = rows.Close()
 	e.Close()
 	cancel()
 	rows, err = db.QueryContext(context.Background(), "SELECT 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if kills.Load() != 0 {
 		t.Fatal("late cancellation killed next query")
 	}
@@ -226,7 +226,7 @@ func TestExecutionSuccessDoesNotKillReusedConnection(t *testing.T) {
 func TestExecutionCloseWaitsForKill(t *testing.T) {
 	fixture := &executionConnector{started: make(chan struct{}), killed: make(chan struct{})}
 	db := sql.OpenDB(fixture)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	entered, release := make(chan struct{}), make(chan struct{})
 	e, err := startExecution(ctx, db, nil, func(context.Context, uint64, string) (killOutcome, error) {
@@ -299,12 +299,12 @@ func TestKillConnectionChecksBackendBeforeKill(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &executionConnector{uuid: tc.uuid}
 			db := sql.OpenDB(f)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			conn, err := db.Conn(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, err = killConnection(context.Background(), conn, 42, "server-a")
 			if (err != nil) != tc.wantErr || f.kills.Load() != tc.wantKills {
 				t.Fatalf("err=%v kills=%d", err, f.kills.Load())
@@ -321,7 +321,7 @@ func TestCommitCancellationBoundary(t *testing.T) {
 				f.commitErr = errors.New("lost COMMIT response")
 			}
 			db := sql.OpenDB(f)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var kills atomic.Int32
@@ -337,7 +337,7 @@ func TestCommitCancellationBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback()
+			defer func() { _ = tx.Rollback() }()
 			if mode == "cancel_before" {
 				cancel()
 				if err := e.Commit(ctx, tx); !errors.Is(err, context.Canceled) {
@@ -373,7 +373,7 @@ func TestCommitCancellationBoundary(t *testing.T) {
 func TestExecutionTimeoutRefreshedAndConnectionDiscarded(t *testing.T) {
 	f := &executionConnector{}
 	db := sql.OpenDB(f)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	e, err := startExecution(ctx, db, nil, func(context.Context, uint64, string) (killOutcome, error) {
@@ -388,7 +388,7 @@ func TestExecutionTimeoutRefreshedAndConnectionDiscarded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if f.timeoutMS.Load() >= initial {
 		t.Fatal("main SELECT reused stale budget")
 	}
@@ -418,7 +418,7 @@ func TestExecutionCloseRacesCancellation(t *testing.T) {
 		close(start)
 		e.Close()
 		<-done
-		db.Close()
+		_ = db.Close()
 	}
 }
 
@@ -427,12 +427,12 @@ func TestKillConnectionUnknownThreadAndFailure(t *testing.T) {
 		t.Run(fmt.Sprint(number), func(t *testing.T) {
 			f := &executionConnector{uuid: "server-a", killErr: &mysql.MySQLError{Number: number}}
 			db := sql.OpenDB(f)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			conn, err := db.Conn(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, err = killConnection(context.Background(), conn, 42, "server-a")
 			if (number == 1094) != (err == nil) {
 				t.Fatalf("unexpected kill result: %v", err)
@@ -444,7 +444,7 @@ func TestKillConnectionUnknownThreadAndFailure(t *testing.T) {
 func TestUnsupportedTimeoutFailsBeforeBusinessQuery(t *testing.T) {
 	f := &executionConnector{setupErr: &mysql.MySQLError{Number: 1193}}
 	db := sql.OpenDB(f)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	_, err := startExecution(context.Background(), db, nil, func(context.Context, uint64, string) (killOutcome, error) {
 		return killOutcome{status: CancelConfirmed}, nil
 	})
@@ -459,11 +459,11 @@ func TestUnsupportedTimeoutFailsBeforeBusinessQuery(t *testing.T) {
 func TestCancellationUsesIndependentPool(t *testing.T) {
 	original := &executionConnector{uuid: "server-a", started: make(chan struct{}), killed: make(chan struct{})}
 	queryPool := sql.OpenDB(original)
-	defer queryPool.Close()
+	defer func() { _ = queryPool.Close() }()
 	queryPool.SetMaxOpenConns(1)
 	killer := &executionConnector{uuid: "server-a"}
 	killPool := sql.OpenDB(killer)
-	defer killPool.Close()
+	defer func() { _ = killPool.Close() }()
 	killPool.SetMaxIdleConns(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

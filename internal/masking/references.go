@@ -23,17 +23,13 @@ type referenceAnalyzer struct {
 
 // References observes column use without changing SQL or output masking policies.
 // Unknown lineage is reported explicitly, including views and ambiguous columns.
-func References(text string, rules []control.MaskRule, fields []Field) (string, []control.SensitiveColumn) {
+func References(stmt sqlparser.Statement, rules []control.MaskRule, fields []Field) (string, []control.SensitiveColumn) {
 	if !Active(rules) {
 		return "unconfigured", nil
 	}
 	a := referenceAnalyzer{fields: fields, rules: rules, found: make(map[control.SensitiveColumn]bool)}
-	stmt, err := sqlparser.Parse(text)
-	if err == nil {
-		err = a.statement(stmt)
-	}
 	status := "complete"
-	if err != nil {
+	if err := a.statement(stmt); err != nil {
 		status = "unknown"
 	}
 	out := make([]control.SensitiveColumn, 0, len(a.found))
@@ -63,77 +59,72 @@ func (a *referenceAnalyzer) statement(stmt sqlparser.Statement) error {
 		if err != nil {
 			return err
 		}
-		for _, e := range s.Exprs {
-			if _, err := a.expression(e.Name, scope, nil, "update"); err != nil {
-				return err
-			}
-			if _, err := a.expression(e.Expr, scope, nil, "update"); err != nil {
-				return err
-			}
+		if err := a.assignments(s.Exprs, scope); err != nil {
+			return err
 		}
-		if s.Where != nil {
-			if _, err := a.expression(s.Where.Expr, scope, nil, "where"); err != nil {
-				return err
-			}
-		}
-		for _, e := range s.OrderBy {
-			if _, err := a.expression(e.Expr, scope, nil, "order_by"); err != nil {
-				return err
-			}
-		}
-		return nil
+		return a.filter(s.Where, s.OrderBy, scope)
 	case *sqlparser.Delete:
 		scope, err := a.tables(s.TableExprs, nil)
 		if err != nil {
 			return err
 		}
-		if s.Where != nil {
-			if _, err := a.expression(s.Where.Expr, scope, nil, "where"); err != nil {
-				return err
-			}
-		}
-		for _, e := range s.OrderBy {
-			if _, err := a.expression(e.Expr, scope, nil, "order_by"); err != nil {
-				return err
-			}
-		}
-		return nil
+		return a.filter(s.Where, s.OrderBy, scope)
 	case *sqlparser.Insert:
-		scope, err := a.table(&sqlparser.AliasedTableExpr{Expr: s.Table}, nil)
-		if err != nil {
-			return err
-		}
-		if len(s.Columns) == 0 {
-			for _, col := range scope {
-				a.record(col.origins, "insert")
-			}
-		} else {
-			for _, col := range s.Columns {
-				if _, err := a.expression(&sqlparser.ColName{Name: col}, scope, nil, "insert"); err != nil {
-					return err
-				}
-			}
-		}
-		if selectStmt, ok := s.Rows.(sqlparser.SelectStatement); ok {
-			if _, err := a.selectColumns(selectStmt, nil); err != nil {
-				return err
-			}
-		} else {
-			if _, err := a.expression(s.Rows, scope, nil, "insert"); err != nil {
-				return err
-			}
-		}
-		for _, e := range s.OnDup {
-			if _, err := a.expression(e.Name, scope, nil, "update"); err != nil {
-				return err
-			}
-			if _, err := a.expression(e.Expr, scope, nil, "update"); err != nil {
-				return err
-			}
-		}
-		return nil
+		return a.insert(s)
 	}
 	return errors.New("unsupported statement")
+}
+
+func (a *referenceAnalyzer) insert(s *sqlparser.Insert) error {
+	scope, err := a.table(&sqlparser.AliasedTableExpr{Expr: s.Table}, nil)
+	if err != nil {
+		return err
+	}
+	if len(s.Columns) == 0 {
+		for _, col := range scope {
+			a.record(col.origins, "insert")
+		}
+	}
+	for _, col := range s.Columns {
+		if err := a.visit(&sqlparser.ColName{Name: col}, scope, nil, "insert"); err != nil {
+			return err
+		}
+	}
+	if selectStmt, ok := s.Rows.(sqlparser.SelectStatement); ok {
+		_, err = a.selectColumns(selectStmt, nil)
+	} else {
+		err = a.visit(s.Rows, scope, nil, "insert")
+	}
+	if err != nil {
+		return err
+	}
+	return a.assignments(sqlparser.UpdateExprs(s.OnDup), scope)
+}
+
+func (a *referenceAnalyzer) assignments(exprs sqlparser.UpdateExprs, scope []referenceColumn) error {
+	for _, e := range exprs {
+		if err := a.visit(e.Name, scope, nil, "update"); err != nil {
+			return err
+		}
+		if err := a.visit(e.Expr, scope, nil, "update"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *referenceAnalyzer) filter(where *sqlparser.Where, orderBy sqlparser.OrderBy, scope []referenceColumn) error {
+	if where != nil {
+		if err := a.visit(where.Expr, scope, nil, "where"); err != nil {
+			return err
+		}
+	}
+	for _, e := range orderBy {
+		if err := a.visit(e.Expr, scope, nil, "order_by"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *referenceAnalyzer) record(origins []control.SensitiveColumn, usage string) {
@@ -161,26 +152,18 @@ func (a *referenceAnalyzer) table(table sqlparser.TableExpr, outer [][]reference
 		var cols []referenceColumn
 		switch source := t.Expr.(type) {
 		case sqlparser.TableName:
-			if strings.EqualFold(source.Name.String(), "dual") {
-				return nil, nil
+			fields, err := tableFields(a.fields, source.Name.String())
+			if err != nil {
+				return nil, err
 			}
-			for _, f := range a.fields {
-				if f.Table != source.Name.String() {
-					continue
-				}
-				if f.TableType != "BASE TABLE" {
-					return nil, errors.New("unknown view lineage")
-				}
+			for _, f := range fields {
 				col := referenceColumn{name: f.Column, qualifier: f.Table}
 				for _, rule := range a.rules {
-					if rule.Mode != "plain" && rule.TableName == f.Table && strings.EqualFold(rule.ColumnName, f.Column) {
+					if rule.Masks() && rule.Matches(f.Table, f.Column) {
 						col.origins = append(col.origins, control.SensitiveColumn{Table: f.Table, Column: f.Column, Mode: rule.Mode})
 					}
 				}
 				cols = append(cols, col)
-			}
-			if len(cols) == 0 {
-				return nil, errors.New("unknown table")
 			}
 		case *sqlparser.Subquery:
 			var err error
@@ -208,7 +191,7 @@ func (a *referenceAnalyzer) table(table sqlparser.TableExpr, outer [][]reference
 		}
 		scope := append(left, right...)
 		if t.Condition.On != nil {
-			if _, err := a.expression(t.Condition.On, scope, outer, "join"); err != nil {
+			if err := a.visit(t.Condition.On, scope, outer, "join"); err != nil {
 				return nil, err
 			}
 		}
@@ -266,6 +249,12 @@ func (a *referenceAnalyzer) expression(node sqlparser.SQLNode, scope []reference
 	return origins, err
 }
 
+// visit records column use where the caller does not need the origins.
+func (a *referenceAnalyzer) visit(node sqlparser.SQLNode, scope []referenceColumn, outer [][]referenceColumn, usage string) error {
+	_, err := a.expression(node, scope, outer, usage)
+	return err
+}
+
 func (a *referenceAnalyzer) selectColumns(stmt sqlparser.SelectStatement, outer [][]referenceColumn) ([]referenceColumn, error) {
 	switch s := stmt.(type) {
 	case *sqlparser.ParenSelect:
@@ -316,15 +305,7 @@ func (a *referenceAnalyzer) selectColumns(stmt sqlparser.SelectStatement, outer 
 				if err != nil {
 					return nil, err
 				}
-				name := e.As.String()
-				if name == "" {
-					if col, ok := e.Expr.(*sqlparser.ColName); ok {
-						name = col.Name.String()
-					} else {
-						name = sqlparser.String(e.Expr)
-					}
-				}
-				col := referenceColumn{name: name, origins: refs}
+				col := referenceColumn{name: outputName(e), origins: refs}
 				outputs = append(outputs, col)
 				if !e.As.IsEmpty() {
 					aliases = append(aliases, col)
@@ -334,7 +315,7 @@ func (a *referenceAnalyzer) selectColumns(stmt sqlparser.SelectStatement, outer 
 			}
 		}
 		if s.Where != nil {
-			if _, err := a.expression(s.Where.Expr, scope, outer, "where"); err != nil {
+			if err := a.visit(s.Where.Expr, scope, outer, "where"); err != nil {
 				return nil, err
 			}
 		}
@@ -344,7 +325,7 @@ func (a *referenceAnalyzer) selectColumns(stmt sqlparser.SelectStatement, outer 
 			}
 		}
 		if s.Having != nil {
-			if _, err := a.expression(s.Having.Expr, aliases, append([][]referenceColumn{scope}, outer...), "having"); err != nil {
+			if err := a.visit(s.Having.Expr, aliases, append([][]referenceColumn{scope}, outer...), "having"); err != nil {
 				return nil, err
 			}
 		}
@@ -367,6 +348,5 @@ func (a *referenceAnalyzer) outputExpression(expr sqlparser.Expr, outputs, scope
 		a.record(outputs[index-1].origins, usage)
 		return nil
 	}
-	_, err := a.expression(expr, scope, outer, usage)
-	return err
+	return a.visit(expr, scope, outer, usage)
 }

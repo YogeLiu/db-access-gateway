@@ -6,29 +6,21 @@ import (
 	"fmt"
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/yogel/db-access-gateway/internal/control"
-	"os"
+	"github.com/yogel/db-access-gateway/internal/testdb"
 	"testing"
 	"time"
 )
 
 // Uses session-local temporary tables only; never touches business tables.
 func TestMySQLMasking(t *testing.T) {
-	dsn := os.Getenv("TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("TEST_MYSQL_DSN not set")
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := testdb.Open(t, testdb.Config(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	for _, q := range []string{
 		"CREATE TEMPORARY TABLE masking_test_people (id INT, phone VARCHAR(40), secret VARCHAR(40)) DEFAULT CHARSET=utf8mb4",
 		"INSERT INTO masking_test_people VALUES (1,'13812345678','private'),(2,'张三丰',NULL),(3,'张三','x')",
@@ -44,7 +36,7 @@ func TestMySQLMasking(t *testing.T) {
 	}{{3, 4, 1, "138****5678"}, {0, 4, 1, "****5678"}, {3, 0, 1, "138****"}, {0, 0, 1, "****"}, {3, 4, 3, "******"}, {1, 0, 2, "张****"}} {
 		rule := control.MaskRule{TableName: "masking_test_people", ColumnName: "phone", Mode: "partial", KeepPrefix: &tc.prefix, KeepSuffix: &tc.suffix}
 		q := fmt.Sprintf("SELECT phone FROM masking_test_people WHERE id = %d", tc.id)
-		outputRules, err := Compile(q, []control.MaskRule{rule}, fields)
+		outputRules, err := Compile(parse(t, q), []control.MaskRule{rule}, fields)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +52,7 @@ func TestMySQLMasking(t *testing.T) {
 	rules := []control.MaskRule{{TableName: "masking_test_people", ColumnName: "phone", Mode: "partial"}, {TableName: "masking_test_people", ColumnName: "secret", Mode: "full"}}
 	// Filtering and grouping must use original values.
 	q := "SELECT phone, COUNT(*) FROM masking_test_people WHERE phone IN ('13812345678','张三丰') GROUP BY phone ORDER BY phone"
-	outputRules, err := Compile(q, rules, fields)
+	outputRules, err := Compile(parse(t, q), rules, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +75,13 @@ func TestMySQLMasking(t *testing.T) {
 	if err := grouped.Err(); err != nil {
 		t.Fatal(err)
 	}
-	grouped.Close()
+	_ = grouped.Close()
 	if groups != 2 {
 		t.Fatalf("got %d groups, want 2", groups)
 	}
 
 	for _, q := range []string{"SELECT * FROM masking_test_people ORDER BY id", "SELECT id,phone AS renamed,secret FROM masking_test_people ORDER BY id", "SELECT id,concat(phone,''),secret FROM masking_test_people ORDER BY id", "SELECT * FROM (SELECT * FROM masking_test_people) x ORDER BY id"} {
-		outputRules, err := Compile(q, rules, fields)
+		outputRules, err := Compile(parse(t, q), rules, fields)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +117,7 @@ func TestMySQLMasking(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		rows.Close()
+		_ = rows.Close()
 		if index != 3 {
 			t.Fatalf("row count %d", index)
 		}

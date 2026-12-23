@@ -66,7 +66,7 @@ func (s *Store) CreateResources(ctx context.Context, resources []Resource) ([]Re
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	ids := make([]string, 0, len(resources))
 	for _, r := range resources {
 		r.ID = id.New()
