@@ -28,6 +28,7 @@ services:
       CONTROL_DSN: "gateway:${CONTROL_MYSQL_PASSWORD}@tcp(control-mysql:3306)/gateway?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci"
       ADMIN_TOKEN: ${ADMIN_TOKEN:?missing}
       TOKEN_PEPPER: ${TOKEN_PEPPER:?missing}
+      TARGET_TIME_ZONE: ${TARGET_TIME_ZONE:-}
     depends_on:
       control-mysql:
         condition: service_healthy

@@ -10,7 +10,8 @@ import (
 
 func TestValidateResourceRequiresPasswordOnCreate(t *testing.T) {
 	_, err := validateResource(resourceRequest{
-		ResourceKey: "db", Host: "mysql", DatabaseName: "app",
+		resourceIdentity:   resourceIdentity{ResourceKey: "db", DatabaseName: "app"},
+		connectionSettings: connectionSettings{Host: "mysql"},
 	}, true)
 	if err == nil {
 		t.Fatal("expected missing resource password to fail")
@@ -19,8 +20,8 @@ func TestValidateResourceRequiresPasswordOnCreate(t *testing.T) {
 
 func TestValidateResourcePreservesPasswordAndTrimsFields(t *testing.T) {
 	r, err := validateResource(resourceRequest{
-		ResourceKey: "db", Host: "mysql", DatabaseName: "app",
-		Username: " app_user ", Password: " password with spaces ",
+		resourceIdentity:   resourceIdentity{ResourceKey: "db", DatabaseName: "app"},
+		connectionSettings: connectionSettings{Host: "mysql", Username: " app_user ", Password: " password with spaces "},
 	}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +33,8 @@ func TestValidateResourcePreservesPasswordAndTrimsFields(t *testing.T) {
 
 func TestValidateResourceAllowsBlankPasswordOnUpdate(t *testing.T) {
 	if _, err := validateResource(resourceRequest{
-		ResourceKey: "db", Host: "mysql", DatabaseName: "app", Username: "app_user",
+		resourceIdentity:   resourceIdentity{ResourceKey: "db", DatabaseName: "app"},
+		connectionSettings: connectionSettings{Host: "mysql", Username: "app_user"},
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -40,10 +42,8 @@ func TestValidateResourceAllowsBlankPasswordOnUpdate(t *testing.T) {
 
 func TestValidateResourceBatchSharesConnectionFields(t *testing.T) {
 	resources, err := validateResourceBatch(resourceBatchRequest{
-		Host:     "mysql",
-		Username: "app_user",
-		Password: "app-password",
-		Resources: []resourceBatchItem{
+		connectionSettings: connectionSettings{Host: "mysql", Username: "app_user", Password: "app-password"},
+		Resources: []resourceIdentity{
 			{ResourceKey: "app", DatabaseName: "app"},
 			{ResourceKey: "orders", DatabaseName: "orders"},
 		},

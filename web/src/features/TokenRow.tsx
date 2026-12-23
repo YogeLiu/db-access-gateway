@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '../api'
+import { api, startRequest } from '../api'
 import type { APIToken } from '../types'
 import { formatDate } from '../lib/format'
 
@@ -7,12 +7,11 @@ function useTokenSecret(id: string) {
   const [result, setResult] = useState({ id: '', token: '', error: '' })
   useEffect(() => {
     if (!id) return
-    const controller = new AbortController()
     setResult({ id, token: '', error: '' })
-    api<{ token: string }>(`/api/v1/me/tokens/${id}/secret`, { cache: 'no-store', signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setResult({ id, token: value.token, error: '' }) })
-      .catch(error => { if (!controller.signal.aborted) setResult({ id, token: '', error: error.message }) })
-    return () => controller.abort()
+    return startRequest((signal) => api<{ token: string }>(`/api/v1/me/tokens/${id}/secret`, { cache: 'no-store', signal }), {
+      data: ({ token }) => setResult({ id, token, error: '' }),
+      error: (error) => setResult({ id, token: '', error }),
+    })
   }, [id])
   return id && result.id === id ? result : { id, token: '', error: '' }
 }

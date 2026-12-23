@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { api } from '../api'
+import { api, attempt } from '../api'
 import { McpConfig } from './McpConfig'
 import { TokenRow } from './TokenRow'
 import type { APIToken, PrincipalAccess, User } from '../types'
 import type { Tab } from '../components/AppShell'
-import { EmptyState, MetricCard, Modal, ModalActions, SectionHeader, Status, Notice } from '../components/ui'
+import { EmptyState, Field, MetricCard, Modal, ModalActions, SectionHeader, Status, Notice } from '../components/ui'
 import { formatConstraint } from '../lib/format'
 
 export function UserWorkspace({
@@ -26,7 +26,6 @@ export function UserWorkspace({
 }) {
   if (activeTab === 'my-access') return <MyAccess access={access} />
   if (activeTab === 'my-tokens') return <MyTokens tokens={tokens} refresh={refresh} fail={fail} />
-  if (activeTab === 'security') return <Security />
   return <UserOverview me={me} access={access} tokens={tokens} onTabChange={onTabChange} />
 }
 
@@ -97,16 +96,14 @@ function MyTokens({ tokens, refresh, fail }: { tokens: APIToken[]; refresh: () =
 
   async function create(event: FormEvent) {
     event.preventDefault()
-    try {
+    await attempt(async () => {
       const result = await api<{ id: string; token: string }>('/api/v1/me/tokens', { method: 'POST', body: JSON.stringify({ name }) })
       setPlain(result.token)
       setCopied(false)
       setOpen(false)
       setName('')
       await refresh()
-    } catch (error) {
-      fail((error as Error).message)
-    }
+    }, fail)
   }
 
   async function deleteToken(id: string) {
@@ -139,7 +136,7 @@ function MyTokens({ tokens, refresh, fail }: { tokens: APIToken[]; refresh: () =
 
       </section>
 
-      {open && <Modal title="创建 Access Token" onClose={() => setOpen(false)}><form className="form" onSubmit={create}><label htmlFor="token-name">名称<input id="token-name" name="token_name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" autoFocus placeholder="本地 MCP 客户端" /></label><p className="formHint">新建 Token 默认永久有效，删除后失效。</p><ModalActions onCancel={() => setOpen(false)} submit="生成 Token" /></form></Modal>}
+      {open && <Modal title="创建 Access Token" onClose={() => setOpen(false)}><form className="form" onSubmit={create}><Field id="token-name" label="名称" name="token_name" value={name} onChange={(value) => setName(value)} autoComplete="off" autoFocus placeholder="本地 MCP 客户端" /><p className="formHint">新建 Token 默认永久有效，删除后失效。</p><ModalActions onCancel={() => setOpen(false)} submit="生成 Token" /></form></Modal>}
       {plain && <Modal title="Token 已生成" onClose={() => setPlain('')}><div className="secretBox"><strong>完整 Access Token</strong><code>{plain}</code><button className="button buttonSecondary" type="button" onClick={() => void copyToken()}>{copied ? '已复制' : '复制 Token'}</button><button className="button buttonPrimary" type="button" onClick={() => { setPlain(''); showConfig() }}>查看下方 MCP 配置</button></div></Modal>}
       <section className="panel" id="mcp-config">
         <SectionHeader kicker="" title="Claude Code / Codex MCP 配置" detail="配置仅引用环境变量，不显示或复制真实 Token。" />
@@ -149,7 +146,7 @@ function MyTokens({ tokens, refresh, fail }: { tokens: APIToken[]; refresh: () =
   )
 }
 
-function Security() {
+export function Security() {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -179,9 +176,9 @@ function Security() {
     <section className="panel securityPanel">
       <SectionHeader kicker="账户安全" title="修改密码" detail="新密码至少 8 个字符且不超过 72 个字节。修改后其他网页登录会话会失效。" />
       <form className="form narrowForm" onSubmit={submit}>
-        <label htmlFor="current-password">当前密码<input id="current-password" name="current_password" type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required /></label>
-        <label htmlFor="new-password">新密码<input id="new-password" name="new_password" type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
-        <label htmlFor="confirm-password">确认新密码<input id="confirm-password" name="confirm_password" type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
+        <Field id="current-password" label="当前密码" name="current_password" type="password" value={current} onChange={(value) => setCurrent(value)} autoComplete="current-password" required />
+        <Field id="new-password" label="新密码" name="new_password" type="password" value={next} onChange={(value) => setNext(value)} autoComplete="new-password" minLength={8} required />
+        <Field id="confirm-password" label="确认新密码" name="confirm_password" type="password" value={confirm} onChange={(value) => setConfirm(value)} autoComplete="new-password" minLength={8} required />
         {error && <Notice kind="error">{error}</Notice>}
         {message && <Notice kind="success">{message}</Notice>}
         <button className="button buttonPrimary" type="submit">更新密码</button>

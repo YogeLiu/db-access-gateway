@@ -219,3 +219,28 @@ td small { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .configHelp p { margin: 10px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 1000px) { .mcpConfigGrid { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+
+.maskingSample { width: 100%; min-height: 120px; padding: 10px; resize: vertical; border: 1px solid #d1d5db; border-radius: 5px; color: var(--text); background: white; font: inherit; }
+.maskingSample:focus { outline: 2px solid #15803d25; border-color: var(--accent); }
+.maskingPreview { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--line); border-radius: 5px; font-size: 13px; }
+
+.grantFormFields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.grantSaveError { margin: 0; color: #b91c1c; font-size: 13px; overflow-wrap: anywhere; }
+.grantFormFields:disabled { opacity: .7; }
+
+.grantContext { margin: 20px 0; }
+.grantContext label { display: grid; gap: 8px; }
+.grantTabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.grantTabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 12px 4px; color: var(--muted); cursor: pointer; }
+.grantTabs button.active { color: #16824c; border-bottom-color: #16824c; }
+.grantBatchBar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px; margin: 12px 0; border: 1px solid #cbe8d4; border-radius: 6px; background: #f0f8f3; }
+.grantStatus { white-space: nowrap; padding: 3px 8px; border-radius: 4px; background: #f3f4f6; color: var(--muted); font-size: 12px; }
+.grantStatusYes { background: #edf8ef; color: #187547; }
+.grantTargets { max-height: 220px; overflow: auto; padding-left: 22px; margin: 16px 0; }
+.grantTargets li { margin-bottom: 8px; overflow-wrap: anywhere; }
+.grantTargets small { display: block; color: var(--muted); }
+.grantRevokeButton { background: #b91c1c; color: white; }
+
+.grantFormFields table input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; accent-color: #16824c; vertical-align: middle; }
+
+.auditTable details { min-width: 150px; max-width: 300px; overflow-wrap: anywhere; }

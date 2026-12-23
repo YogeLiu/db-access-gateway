@@ -1,7 +1,6 @@
 package api
 
 import (
-	"database/sql"
 	"net/http"
 	"strings"
 	"time"
@@ -22,39 +21,24 @@ func NewUserHandler(store *control.Store, webAuth *WebAuth, tokenPepper string) 
 }
 
 func (h *UserHandler) Register(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/me/access", h.webAuth.RequireRole("user", http.HandlerFunc(h.listAccess)))
-	mux.Handle("GET /api/v1/me/tokens", h.webAuth.RequireRole("user", http.HandlerFunc(h.listTokens)))
-	mux.Handle("GET /api/v1/me/tokens/{id}/secret", h.webAuth.RequireRole("user", http.HandlerFunc(h.tokenSecret)))
-	mux.Handle("POST /api/v1/me/tokens", h.webAuth.RequireRole("user", http.HandlerFunc(h.createToken)))
-	mux.Handle("DELETE /api/v1/me/tokens/{id}", h.webAuth.RequireRole("user", http.HandlerFunc(h.deleteToken)))
+	mux.Handle("GET /api/v1/me/access", h.webAuth.require("user", h.listAccess))
+	mux.Handle("GET /api/v1/me/tokens", h.webAuth.require("user", h.listTokens))
+	mux.Handle("GET /api/v1/me/tokens/{id}/secret", h.webAuth.require("user", h.tokenSecret))
+	mux.Handle("POST /api/v1/me/tokens", h.webAuth.require("user", h.createToken))
+	mux.Handle("DELETE /api/v1/me/tokens/{id}", h.webAuth.require("user", h.deleteToken))
 }
 
-func (h *UserHandler) listAccess(w http.ResponseWriter, r *http.Request) {
-	principal, err := h.webAuth.Principal(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
+func (h *UserHandler) listAccess(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	items, err := h.store.ListPrincipalAccess(r.Context(), principal.ID)
 	respond(w, map[string]any{"items": items}, err)
 }
 
-func (h *UserHandler) listTokens(w http.ResponseWriter, r *http.Request) {
-	principal, err := h.webAuth.Principal(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
+func (h *UserHandler) listTokens(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	items, err := h.store.ListTokens(r.Context(), principal.ID)
 	respond(w, map[string]any{"items": items}, err)
 }
 
-func (h *UserHandler) createToken(w http.ResponseWriter, r *http.Request) {
-	principal, err := h.webAuth.Principal(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
+func (h *UserHandler) createToken(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	var body struct {
 		Name          string `json:"name"`
 		ExpiresInDays *int   `json:"expires_in_days"`
@@ -98,21 +82,12 @@ func (h *UserHandler) createToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"id": tokenID, "name": name, "token": plain, "prefix": prefix, "expires_at": expires})
 }
 
-func (h *UserHandler) tokenSecret(w http.ResponseWriter, r *http.Request) {
+func (h *UserHandler) tokenSecret(w http.ResponseWriter, r *http.Request, principal control.Principal) {
 	w.Header().Set("Cache-Control", "no-store")
-	principal, err := h.webAuth.Principal(r)
-	if err != nil {
-		writeError(w, 401, "unauthorized", "login required")
-		return
-	}
 	tokenID := r.PathValue("id")
 	sealed, err := h.store.TokenCiphertext(r.Context(), tokenID, principal.ID)
-	if err == sql.ErrNoRows {
-		writeError(w, 404, "not_found", "Token 不存在或已失效")
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal", "无法加载 Token")
+		writeStoreError(w, err, "Token 不存在或已失效", "无法加载 Token")
 		return
 	}
 	if len(sealed) == 0 {
@@ -127,19 +102,10 @@ func (h *UserHandler) tokenSecret(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"token": plain})
 }
 
-func (h *UserHandler) deleteToken(w http.ResponseWriter, r *http.Request) {
-	principal, err := h.webAuth.Principal(r)
+func (h *UserHandler) deleteToken(w http.ResponseWriter, r *http.Request, principal control.Principal) {
+	err := h.store.DeleteTokenForPrincipal(r.Context(), r.PathValue("id"), principal.ID)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
-		return
-	}
-	err = h.store.DeleteTokenForPrincipal(r.Context(), r.PathValue("id"), principal.ID)
-	if err == sql.ErrNoRows {
-		writeError(w, http.StatusNotFound, "not_found", "token not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "token deletion failed")
+		writeStoreError(w, err, "token not found", "token deletion failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

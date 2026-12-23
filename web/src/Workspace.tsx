@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useAudits } from './useAudits'
 import { api } from './api'
 import { AppShell, type Tab } from './components/AppShell'
 import { Notice } from './components/ui'
 import { AdminWorkspace } from './features/admin'
-import { UserWorkspace } from './features/user'
-import type { AccessResponse, APIToken, Audit, AuditPage, Grant, PrincipalAccess, Resource, TokenResponse, User } from './types'
-
-const auditPageSize = 20
-const emptyAuditPage: AuditPage = { items: [], page: 1, page_size: auditPageSize, total: 0, total_pages: 0 }
+import { Security, UserWorkspace } from './features/user'
+import type { AccessResponse, APIToken, Grant, PrincipalAccess, Resource, TokenResponse, User } from './types'
 
 type NoticeState = { kind: 'error' | 'success'; message: string } | null
 
-const adminTabs: Tab[] = ['overview', 'users', 'resources', 'grants', 'audits', 'masking']
+const adminTabs: Tab[] = ['overview', 'users', 'resources', 'grants', 'audits', 'masking', 'security']
 const userTabs: Tab[] = ['user-home', 'my-access', 'my-tokens', 'security']
 
 function readTab(isAdmin: boolean): Tab {
@@ -26,29 +24,22 @@ function useWorkspaceData(isAdmin: boolean) {
   const [users, setUsers] = useState<User[]>([])
   const [resources, setResources] = useState<Resource[]>([])
   const [grants, setGrants] = useState<Grant[]>([])
-  const [audits, setAudits] = useState<Audit[]>([])
-  const [auditPage, setAuditPage] = useState(1)
-  const [auditMeta, setAuditMeta] = useState<AuditPage>(emptyAuditPage)
   const [access, setAccess] = useState<PrincipalAccess[]>([])
   const [tokens, setTokens] = useState<APIToken[]>([])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (throwOnError = false) => {
     setLoading(true)
     setNotice(null)
     try {
       if (isAdmin) {
-        const [userResponse, resourceResponse, grantResponse, auditResponse] = await Promise.all([
+        const [userResponse, resourceResponse, grantResponse] = await Promise.all([
           api<User[]>('/api/v1/admin/users'),
           api<Resource[]>('/api/v1/admin/resources'),
           api<Grant[]>('/api/v1/admin/grants'),
-          api<AuditPage>(`/api/v1/admin/audits?page=${auditPage}&page_size=${auditPageSize}`),
         ])
         setUsers(userResponse)
         setResources(resourceResponse)
         setGrants(grantResponse)
-        setAudits(auditResponse.items)
-        setAuditMeta(auditResponse)
-        if (auditResponse.page !== auditPage) setAuditPage(auditResponse.page)
       } else {
         const [accessResponse, tokenResponse] = await Promise.all([
           api<AccessResponse>('/api/v1/me/access'),
@@ -59,10 +50,11 @@ function useWorkspaceData(isAdmin: boolean) {
       }
     } catch (error) {
       setNotice({ kind: 'error', message: (error as Error).message })
+      if (throwOnError) throw error
     } finally {
       setLoading(false)
     }
-  }, [auditPage, isAdmin])
+  }, [isAdmin])
 
   useEffect(() => {
     void refresh()
@@ -76,9 +68,6 @@ function useWorkspaceData(isAdmin: boolean) {
     users,
     resources,
     grants,
-    audits,
-    auditMeta,
-    setAuditPage,
     access,
     tokens,
   }
@@ -88,6 +77,7 @@ export default function Workspace({ me, onLogout }: { me: User; onLogout: () => 
   const isAdmin = me.role === 'admin'
   const [activeTab, setActiveTab] = useState<Tab>(() => readTab(isAdmin))
   const data = useWorkspaceData(isAdmin)
+  const audit = useAudits(isAdmin && (activeTab === 'overview' || activeTab === 'audits'), activeTab === 'overview')
 
   useEffect(() => {
     const handleHashChange = () => setActiveTab(readTab(isAdmin))
@@ -110,24 +100,25 @@ export default function Workspace({ me, onLogout }: { me: User; onLogout: () => 
       me={me}
       activeTab={activeTab}
       onTabChange={navigate}
-      onRefresh={() => void data.refresh()}
+      onRefresh={() => { void data.refresh(); audit.refresh() }}
       onLogout={() => void logout()}
-      loading={data.loading}
+      loading={data.loading || audit.meta.loading}
     >
       {data.notice && <Notice kind={data.notice.kind} onDismiss={() => data.setNotice(null)}>{data.notice.message}</Notice>}
-      {isAdmin ? (
+      {audit.error && <Notice kind="error">审计记录加载失败：{audit.error}</Notice>}
+      {activeTab === 'security' ? <Security /> : isAdmin ? (
         <AdminWorkspace
           users={data.users}
           resources={data.resources}
           grants={data.grants}
-          audits={data.audits}
-          auditMeta={data.auditMeta}
+          audits={audit.items}
+          auditMeta={audit.meta}
           refresh={data.refresh}
           fail={(message) => data.setNotice({ kind: 'error', message })}
           notify={(message) => data.setNotice({ kind: 'success', message })}
           activeTab={activeTab}
           onTabChange={navigate}
-          onAuditPageChange={data.setAuditPage}
+          onAuditPageChange={audit.changePage}
         />
       ) : (
         <UserWorkspace

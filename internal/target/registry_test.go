@@ -38,7 +38,7 @@ func testConfig() ConnectionConfig {
 
 func TestRegistryCoalescesConcurrentColdConnects(t *testing.T) {
 	const callers = 32
-	r := NewRegistry()
+	r := NewRegistry(nil)
 	var factoryCalls atomic.Int32
 	var connectCalls atomic.Int32
 	started := make(chan struct{})
@@ -99,7 +99,7 @@ func TestRegistryCoalescesConcurrentColdConnects(t *testing.T) {
 }
 
 func TestRegistryInvalidationRejectsInflightConnection(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	first := &fakeDatabase{connect: func(context.Context, ConnectionConfig) error {
